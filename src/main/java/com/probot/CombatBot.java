@@ -1,18 +1,3 @@
-Inayos ko na pareho sa **`src/main/java/com/probot/CombatBot.java`**:
-
-1. **Auto Mace Bot (High-Altitude Elytra Mace + Walang Stuck sa Ere):**
-   - **High Launch (`Mace Ascend Phase`):** Pag nasa lupa, tatalon at gagamit ng **Wind Charge** pababa, sabay suot ng **Elytra** at puputok ng **Firework Rocket pataas** (`14 blocks` sa ibabaw ng kalaban) para mataas talaga ang lipad bago bumagsak.
-   - **Anti-Stuck sa Ere (`Mace Dive Phase`):** Pag-abot mo sa tuktok sa ibabaw ng kalaban (o pag tapos na ang boost), **automatic na ibabalik agad ang Chestplate habang nasa ere** para ma-cancel ang Elytra glide at bumagsak ka nang mabilis diretso sa ulo ng kalaban. Hindi na rin siya nag-ii-swing nang maaga sa ere kaya **100% full charge + high fall damage** ang Mace smash bago tumama sa lupa.
-
-2. **Crystal Bot Safe Pearl Pathfinding (Hindi na nagpe-pearl sa lupa/pader):**
-   - Naglagay ako ng **`findSafePearlAngles` (Ballistic Pearl Trajectory Simulator)** na nagti-test ng buong lipad ng Ender Pearl (kasama ang gravity at blocks sa dadaanan) mula sa mata ng player papunta sa kalaban o sa hole niya.
-   - Kung may lupa, harang, o bukrol sa harap mo, **maghahanap siya ng tamang anggulo sa taas (arc) o sa gilid na maluwag ang dadaanan**. Kung nakakulong ka o pader talaga ang harap at walang lusutan, **hindi niya ibabato sa lupa ang pearl** at lalakad muna siya hanggang magkaroon ng malinis na dadaanan.
-
----
-
-### I-replace mo lang itong `src/main/java/com/probot/CombatBot.java` sa GitHub:
-
-```java
 package com.probot;
 
 import net.minecraft.client.Minecraft;
