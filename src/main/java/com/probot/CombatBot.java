@@ -1,6 +1,7 @@
 package com.probot;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
@@ -48,7 +49,7 @@ public class CombatBot {
     private static int maceRocketsUsed = 0;
 
     public static void tick(Minecraft client) {
-        Player player = client.player;
+        LocalPlayer player = client.player;
         Level level = client.level;
         if (player == null || level == null || !player.isAlive()) {
             stopMovement(client);
@@ -109,7 +110,7 @@ public class CombatBot {
     // =========================================================
     // 1. AUTO TOTEM (1ms / 1s / 2s)
     // =========================================================
-    private static void tickAutoTotem(Minecraft client, Player player) {
+    private static void tickAutoTotem(Minecraft client, LocalPlayer player) {
         if (!TargetSettings.autoTotem) {
             totemTickCounter = 0;
             return;
@@ -142,7 +143,7 @@ public class CombatBot {
     // =========================================================
     // 2. AUTO CPVP SWORD BOT (Dodge + Crit + 1 Web + Low HP Gap)
     // =========================================================
-    private static void tickSword(Minecraft client, Player player, Level level, LivingEntity target) {
+    private static void tickSword(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
         float totalHp = player.getHealth() + player.getAbsorptionAmount();
         boolean lowHp = TargetSettings.autoRunAndGap && totalHp <= 9.0F;
         boolean needHeal = TargetSettings.autoRunAndGap && (lowHp || (isEatingGap && totalHp < 16.0F));
@@ -203,7 +204,7 @@ public class CombatBot {
         }
     }
 
-    private static void attackWithSwordAggressively(Minecraft client, Player player, LivingEntity target) {
+    private static void attackWithSwordAggressively(Minecraft client, LocalPlayer player, LivingEntity target) {
         if (isEatingGap) {
             client.options.keyUse.setDown(false);
             isEatingGap = false;
@@ -226,7 +227,7 @@ public class CombatBot {
     // =========================================================
     // 3. AUTO MACE BOT (High Altitude Elytra Climb -> Chestplate Dive Smash)
     // =========================================================
-    private static void tickMace(Minecraft client, Player player, LivingEntity target) {
+    private static void tickMace(Minecraft client, LocalPlayer player, LivingEntity target) {
         int maceSlot = findHotbarItem(player, Items.MACE);
         int windChargeSlot = findHotbarItem(player, Items.WIND_CHARGE);
         int fireworkSlot = findHotbarItem(player, Items.FIREWORK_ROCKET);
@@ -371,7 +372,7 @@ public class CombatBot {
     // =========================================================
     // 4. AUTO CRYSTAL PVP BOT (Safe Path-Finding Pearl, Never Runs, Smart Obby/Anchor)
     // =========================================================
-    private static void tickCrystal(Minecraft client, Player player, Level level, LivingEntity target) {
+    private static void tickCrystal(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
         if (isEatingGap) {
             client.options.keyUse.setDown(false);
             isEatingGap = false;
@@ -467,7 +468,7 @@ public class CombatBot {
     // =========================================================
     // SAFE PEARL TRAJECTORY & PATH FINDER
     // =========================================================
-    private static float[] findSafePearlRotation(Level level, Player player, LivingEntity target, boolean enemyInHole) {
+    private static float[] findSafePearlRotation(Level level, LocalPlayer player, LivingEntity target, boolean enemyInHole) {
         Vec3 targetCenter = enemyInHole
             ? Vec3.atBottomCenterOf(target.blockPosition()).add(0, 0.5, 0)
             : target.position().add(0, 0.5, 0);
@@ -502,7 +503,7 @@ public class CombatBot {
         return bestRots;
     }
 
-    private static double simulatePearlPathScore(Level level, Player player, Vec3 targetCenter, float yaw, float pitch) {
+    private static double simulatePearlPathScore(Level level, LocalPlayer player, Vec3 targetCenter, float yaw, float pitch) {
         double yawRad = Math.toRadians(yaw);
         double pitchRad = Math.toRadians(pitch);
 
@@ -563,7 +564,7 @@ public class CombatBot {
         return (feet.isAir() || feet.canBeReplaced()) && (head.isAir() || head.canBeReplaced());
     }
 
-    private static void moveAroundObstacleToward(Minecraft client, Player player, Level level, LivingEntity target) {
+    private static void moveAroundObstacleToward(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
         if (--strafeTimer <= 0) {
             strafeTimer = 14;
             float[] rots = getRotationsTo(player, target.position());
@@ -593,12 +594,12 @@ public class CombatBot {
     // =========================================================
     // SILENT PACKET ROTATION HELPERS (Screen Never Moves)
     // =========================================================
-    private static void useItemAtTargetSilent(Minecraft client, Player player, Vec3 targetVec) {
+    private static void useItemAtTargetSilent(Minecraft client, LocalPlayer player, Vec3 targetVec) {
         float[] rots = getRotationsTo(player, targetVec);
         useItemWithCustomRotationSilent(client, player, rots[0], rots[1]);
     }
 
-    private static void useItemWithCustomRotationSilent(Minecraft client, Player player, float targetYaw, float targetPitch) {
+    private static void useItemWithCustomRotationSilent(Minecraft client, LocalPlayer player, float targetYaw, float targetPitch) {
         if (client.gameMode == null) return;
 
         float savedYaw = player.getYRot();
@@ -617,7 +618,7 @@ public class CombatBot {
         player.setXRot(savedPitch);
     }
 
-    private static float[] getRotationsTo(Player player, Vec3 targetVec) {
+    private static float[] getRotationsTo(LocalPlayer player, Vec3 targetVec) {
         Vec3 eye = player.getEyePosition();
         double dx = targetVec.x - eye.x;
         double dy = targetVec.y - eye.y;
@@ -631,7 +632,7 @@ public class CombatBot {
         return new float[]{wrapDegrees(yaw), pitch};
     }
 
-    private static void faceCharacterOnly(Player player, Vec3 targetVec) {
+    private static void faceCharacterOnly(LocalPlayer player, Vec3 targetVec) {
         float[] rots = getRotationsTo(player, targetVec);
         player.yBodyRot = rots[0];
         player.yHeadRot = rots[0];
@@ -640,7 +641,7 @@ public class CombatBot {
     // =========================================================
     // SMART CRYSTAL & ANCHOR HELPERS
     // =========================================================
-    private static boolean trySafeAnchorWithObsidian(Minecraft client, Player player, Level level, LivingEntity target) {
+    private static boolean trySafeAnchorWithObsidian(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
         int anchorSlot = findHotbarItem(player, Items.RESPAWN_ANCHOR);
         int glowstoneSlot = findHotbarItem(player, Items.GLOWSTONE);
         if (anchorSlot == -1 || glowstoneSlot == -1) return false;
@@ -687,7 +688,7 @@ public class CombatBot {
         return state.is(Blocks.OBSIDIAN) || state.is(Blocks.BEDROCK) || state.is(Blocks.CRYING_OBSIDIAN);
     }
 
-    private static BlockPos findSafetyObsidianSpot(Level level, Player player, BlockPos hazardPos) {
+    private static BlockPos findSafetyObsidianSpot(Level level, LocalPlayer player, BlockPos hazardPos) {
         BlockPos playerFeet = player.blockPosition();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
@@ -706,7 +707,7 @@ public class CombatBot {
         return best;
     }
 
-    private static EndCrystal findSafeCrystalToDetonate(Level level, Player player, LivingEntity target) {
+    private static EndCrystal findSafeCrystalToDetonate(Level level, LocalPlayer player, LivingEntity target) {
         List<EndCrystal> crystals = level.getEntitiesOfClass(
             EndCrystal.class,
             player.getBoundingBox().inflate(4.5),
@@ -719,7 +720,7 @@ public class CombatBot {
             .orElse(null);
     }
 
-    private static boolean isCrystalSafeForPlayer(Player player, Vec3 crystalPos) {
+    private static boolean isCrystalSafeForPlayer(LocalPlayer player, Vec3 crystalPos) {
         double distSq = player.distanceToSqr(crystalPos);
         float totalHp = player.getHealth() + player.getAbsorptionAmount();
         if (totalHp <= 8.0F && distSq < 9.0 && crystalPos.y >= player.getY() - 0.5) {
@@ -728,7 +729,7 @@ public class CombatBot {
         return distSq >= 2.25 || crystalPos.y <= player.getY() + 0.5;
     }
 
-    private static BlockPos findSmartCrystalBase(Level level, Player player, LivingEntity target) {
+    private static BlockPos findSmartCrystalBase(Level level, LocalPlayer player, LivingEntity target) {
         BlockPos targetFeet = target.blockPosition();
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
@@ -766,7 +767,7 @@ public class CombatBot {
         return best;
     }
 
-    private static BlockPos findSmartObsidianSpot(Level level, Player player, LivingEntity target) {
+    private static BlockPos findSmartObsidianSpot(Level level, LocalPlayer player, LivingEntity target) {
         BlockPos targetFeet = target.blockPosition();
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
@@ -812,7 +813,7 @@ public class CombatBot {
     // =========================================================
     // TARGETING & INVENTORY HELPERS
     // =========================================================
-    private static LivingEntity findTarget(Player player, Level level) {
+    private static LivingEntity findTarget(LocalPlayer player, Level level) {
         List<Entity> candidates = level.getEntities(player, player.getBoundingBox().inflate(48.0), e -> {
             if (!(e instanceof LivingEntity living) || !living.isAlive() || e == player) return false;
 
@@ -833,28 +834,28 @@ public class CombatBot {
             .orElse(null);
     }
 
-    private static int findHotbarItem(Player player, Item item) {
+    private static int findHotbarItem(LocalPlayer player, Item item) {
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(item)) return i;
         }
         return -1;
     }
 
-    private static int findInventorySlot(Player player, Item item) {
+    private static int findInventorySlot(LocalPlayer player, Item item) {
         for (int i = 0; i < 36; i++) {
             if (player.getInventory().getItem(i).is(item)) return i;
         }
         return -1;
     }
 
-    private static int findNonGlowstoneSlot(Player player) {
+    private static int findNonGlowstoneSlot(LocalPlayer player) {
         for (int i = 0; i < 9; i++) {
             if (!player.getInventory().getItem(i).is(Items.GLOWSTONE)) return i;
         }
         return 0;
     }
 
-    private static int findSpearOrTridentSlot(Player player) {
+    private static int findSpearOrTridentSlot(LocalPlayer player) {
         for (int i = 0; i < 9; i++) {
             ItemStack stack = player.getInventory().getItem(i);
             if (stack.is(Items.TRIDENT)) return i;
@@ -864,11 +865,11 @@ public class CombatBot {
         return -1;
     }
 
-    private static boolean isWearingElytra(Player player) {
+    private static boolean isWearingElytra(LocalPlayer player) {
         return player.inventoryMenu.getSlot(6).getItem().is(Items.ELYTRA);
     }
 
-    private static void swapChestArmor(Minecraft client, Player player, boolean equipElytra) {
+    private static void swapChestArmor(Minecraft client, LocalPlayer player, boolean equipElytra) {
         if (client.gameMode == null) return;
         int bestSlot = -1;
 
@@ -909,7 +910,7 @@ public class CombatBot {
             || stack.is(Items.LEATHER_CHESTPLATE);
     }
 
-    private static void equipBestSword(Player player) {
+    private static void equipBestSword(LocalPlayer player) {
         Item[] swords = {
             Items.NETHERITE_SWORD,
             Items.DIAMOND_SWORD,
@@ -926,7 +927,7 @@ public class CombatBot {
         }
     }
 
-    private static void selectSlot(Player player, int slot) {
+    private static void selectSlot(LocalPlayer player, int slot) {
         if (slot < 0 || slot > 8) return;
         player.getInventory().setSelectedSlot(slot);
     }
@@ -949,7 +950,7 @@ public class CombatBot {
         return null;
     }
 
-    private static BlockPos findAnchorPlaceSpot(Level level, Player player, LivingEntity target) {
+    private static BlockPos findAnchorPlaceSpot(Level level, LocalPlayer player, LivingEntity target) {
         BlockPos targetPos = target.blockPosition();
         for (Direction dir : Direction.Plane.HORIZONTAL) {
             BlockPos pos = targetPos.relative(dir);
@@ -962,7 +963,7 @@ public class CombatBot {
         return null;
     }
 
-    private static void placeCrystalOnBase(Minecraft client, Player player, int crystalSlot, BlockPos basePos) {
+    private static void placeCrystalOnBase(Minecraft client, LocalPlayer player, int crystalSlot, BlockPos basePos) {
         if (client.gameMode == null) return;
         selectSlot(player, crystalSlot);
         Vec3 hitVec = Vec3.atCenterOf(basePos).add(0, 0.5, 0);
@@ -972,11 +973,11 @@ public class CombatBot {
         player.swing(InteractionHand.MAIN_HAND);
     }
 
-    private static void placeBlockAt(Minecraft client, Player player, int slot, BlockPos pos) {
+    private static void placeBlockAt(Minecraft client, LocalPlayer player, int slot, BlockPos pos) {
         interactWithBlock(client, player, slot, pos, Direction.UP);
     }
 
-    private static void interactWithBlock(Minecraft client, Player player, int slot, BlockPos pos, Direction face) {
+    private static void interactWithBlock(Minecraft client, LocalPlayer player, int slot, BlockPos pos, Direction face) {
         if (client.gameMode == null) return;
         selectSlot(player, slot);
         Vec3 hitVec = Vec3.atCenterOf(pos);
@@ -986,7 +987,7 @@ public class CombatBot {
         player.swing(InteractionHand.MAIN_HAND);
     }
 
-    private static void attackEntity(Minecraft client, Player player, Entity target) {
+    private static void attackEntity(Minecraft client, LocalPlayer player, Entity target) {
         if (client.gameMode == null) return;
         faceCharacterOnly(player, target.getBoundingBox().getCenter());
         client.gameMode.attack(player, target);
@@ -996,7 +997,7 @@ public class CombatBot {
     // =========================================================
     // MOVEMENT HELPERS (Screen Never Rotates)
     // =========================================================
-    private static void moveAggressiveToward(Minecraft client, Player player, LivingEntity target, double stopDistance) {
+    private static void moveAggressiveToward(Minecraft client, LocalPlayer player, LivingEntity target, double stopDistance) {
         if (--strafeTimer <= 0) {
             strafeTimer = 10 + (int) (Math.random() * 10);
             strafeDir = -strafeDir;
@@ -1007,7 +1008,7 @@ public class CombatBot {
         applyDirectionalMovement(client, player, target.position(), forwardIntent, strafeIntent);
     }
 
-    private static void moveAndDodge(Minecraft client, Player player, LivingEntity target, double stopDistance) {
+    private static void moveAndDodge(Minecraft client, LocalPlayer player, LivingEntity target, double stopDistance) {
         if (--strafeTimer <= 0) {
             strafeTimer = 12 + (int) (Math.random() * 10);
             strafeDir = -strafeDir;
@@ -1018,11 +1019,11 @@ public class CombatBot {
         applyDirectionalMovement(client, player, target.position(), forwardIntent, strafeIntent);
     }
 
-    private static void moveAwayFromTarget(Minecraft client, Player player, LivingEntity target) {
+    private static void moveAwayFromTarget(Minecraft client, LocalPlayer player, LivingEntity target) {
         applyDirectionalMovement(client, player, target.position(), -1.0, 0.0);
     }
 
-    private static void applyDirectionalMovement(Minecraft client, Player player, Vec3 targetPos, double forwardToTarget, double strafeAroundTarget) {
+    private static void applyDirectionalMovement(Minecraft client, LocalPlayer player, Vec3 targetPos, double forwardToTarget, double strafeAroundTarget) {
         faceCharacterOnly(player, targetPos);
 
         double dx = targetPos.x - player.getX();
@@ -1063,4 +1064,4 @@ public class CombatBot {
             isEatingGap = false;
         }
     }
-                            }
+            }
