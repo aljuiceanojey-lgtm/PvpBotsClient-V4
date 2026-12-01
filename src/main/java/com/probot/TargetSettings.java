@@ -1,25 +1,17 @@
 package com.probot;
 
-public final class TargetSettings {
+public class TargetSettings {
     public enum TotemDelay {
         MS_1("1ms", 1),
         SEC_1("1s", 20),
         SEC_2("2s", 40);
 
-        private final String label;
-        private final int ticks;
+        public final String label;
+        public final int ticks;
 
         TotemDelay(String label, int ticks) {
             this.label = label;
             this.ticks = ticks;
-        }
-
-        public String getLabel() {
-            return label;
-        }
-
-        public int getTicks() {
-            return ticks;
         }
 
         public TotemDelay next() {
@@ -28,27 +20,25 @@ public final class TargetSettings {
         }
     }
 
-    // Shared settings for CPVP & Crystal Bot
+    // General Target Settings
     public static boolean nearestOnly = true;
     public static boolean players = true;
     public static boolean mobs = false;
 
-    // CPVP Bot settings
+    // CPVP Sword Settings
     public static boolean autoWeb = true;
     public static boolean autoRunAndGap = true;
 
-    // Crystal Bot settings
+    // Crystal PvP Settings
     public static boolean autoPearl = true;
     public static boolean autoObsidian = true;
     public static boolean autoAnchor = true;
 
-    // Auto Mace Bot settings (Player Only / Mob Only)
+    // Mace Bot Settings
     public static boolean macePlayersOnly = true;
     public static boolean maceMobsOnly = false;
 
-    // Auto Totem settings (1ms, 1s, 2s)
+    // Auto Totem Settings
     public static boolean autoTotem = true;
     public static TotemDelay totemDelay = TotemDelay.MS_1;
-
-    private TargetSettings() {}
 }
