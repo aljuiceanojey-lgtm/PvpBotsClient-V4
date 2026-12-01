@@ -8,7 +8,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -34,13 +34,22 @@ public final class CombatBot {
     private static int windChargeCooldown = 0;
     private static int lungeCooldown = 0;
     private static int fireworkCooldown = 0;
+    private static int webCooldown = 0;
+    private static int chestSwapCooldown = 0;
+    private static int maceSwingCooldown = 0;
+
+    // Prevents multiple slot/inventory packets in the same tick ("Bad packet" fix)
+    private static boolean swappedSlotThisTick = false;
 
     // Dodge strafe state
     private static int strafeTimer = 0;
     private static int strafeDir = 1;
 
-    // 2-Second (40 ticks) Auto Totem timer
+    // Auto Totem timer
     private static int totemMissingTicks = 0;
+
+    // Eating Golden Apple state
+    private static boolean eatingGap = false;
 
     private CombatBot() {}
 
@@ -53,6 +62,8 @@ public final class CombatBot {
         client.options.keyRight.setDown(false);
         client.options.keyJump.setDown(false);
         client.options.keySprint.setDown(false);
+        client.options.keyUse.setDown(false);
+        eatingGap = false;
     }
 
     public static void tick(Minecraft client) {
@@ -60,14 +71,21 @@ public final class CombatBot {
             return;
         }
 
+        swappedSlotThisTick = false;
+
         if (pearlCooldown > 0) pearlCooldown--;
         if (actionDelay > 0) actionDelay--;
         if (windChargeCooldown > 0) windChargeCooldown--;
         if (lungeCooldown > 0) lungeCooldown--;
         if (fireworkCooldown > 0) fireworkCooldown--;
+        if (webCooldown > 0) webCooldown--;
+        if (chestSwapCooldown > 0) chestSwapCooldown--;
+        if (maceSwingCooldown > 0) maceSwingCooldown--;
 
-        // Always run Auto Totem (2-second delay)
-        tickAutoTotem(client);
+        // 1. Always run Auto Totem with configurable delay (1ms / 1s / 2s)
+        if (tickAutoTotem(client)) {
+            return;
+        }
 
         CombatMode.Mode mode = CombatMode.get();
         if (mode == CombatMode.Mode.OFF) {
@@ -89,22 +107,21 @@ public final class CombatBot {
         }
     }
 
-    private static void tickAutoTotem(Minecraft client) {
+    private static boolean tickAutoTotem(Minecraft client) {
         if (!TargetSettings.autoTotem) {
             totemMissingTicks = 0;
-            return;
+            return false;
         }
 
         LocalPlayer player = client.player;
         if (player.getOffhandItem().is(Items.TOTEM_OF_UNDYING)) {
             totemMissingTicks = 0;
-            return;
+            return false;
         }
 
         totemMissingTicks++;
-        // Wait 2 seconds (40 ticks) before swapping totem into offhand
-        if (totemMissingTicks < 40) {
-            return;
+        if (totemMissingTicks < TargetSettings.totemDelay.getTicks()) {
+            return false;
         }
 
         int totemSlot = findInventorySlot(player, Items.TOTEM_OF_UNDYING);
@@ -117,8 +134,11 @@ public final class CombatBot {
                     ClickType.SWAP,
                     player
             );
+            swappedSlotThisTick = true;
             totemMissingTicks = 0;
+            return true;
         }
+        return false;
     }
 
     private static int findInventorySlot(LocalPlayer player, Item item) {
@@ -132,7 +152,7 @@ public final class CombatBot {
 
     private static LivingEntity findTarget(Minecraft client, CombatMode.Mode mode) {
         LocalPlayer player = client.player;
-        AABB box = player.getBoundingBox().inflate(32.0);
+        AABB box = player.getBoundingBox().inflate(36.0);
 
         List<LivingEntity> entities = client.level.getEntitiesOfClass(
                 LivingEntity.class,
@@ -164,30 +184,257 @@ public final class CombatBot {
         return false;
     }
 
+    /**
+     * Pro CPVP Bot:
+     * - Low HP: Web enemy (1 web) -> Run away -> Eat Golden Apple
+     * - Normal HP: Place 1 Cobweb if enemy isn't webbed -> Dodge strafe + Jump Crits
+     */
     private static void tickSword(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         double dist = player.distanceTo(target);
+        float hp = player.getHealth() + player.getAbsorptionAmount();
+
+        // Low HP survival mode: Web enemy once, run away, and eat Golden Apple
+        boolean needHeal = TargetSettings.autoRunAndGap
+                && (hp <= 9.0F || (eatingGap && hp < 16.0F))
+                && hasGoldenApple(player);
+
+        if (needHeal) {
+            // If enemy is close and not webbed yet, trap them with 1 web before running
+            if (TargetSettings.autoWeb && dist <= 4.0 && webCooldown == 0 && !isTargetInWeb(client, target)) {
+                if (tryPlaceSingleWeb(client, target)) {
+                    return;
+                }
+            }
+
+            eatingGap = true;
+            faceCharacterAway(player, target);
+            moveAwayFromTarget(client, target);
+
+            if (equipGoldenApple(client)) {
+                client.options.keyUse.setDown(true);
+            }
+            return;
+        } else if (eatingGap) {
+            client.options.keyUse.setDown(false);
+            eatingGap = false;
+        }
+
+        // Place ONLY ONE Cobweb on the enemy if they are not already in a web
+        if (TargetSettings.autoWeb && dist <= 3.8 && webCooldown == 0 && !isTargetInWeb(client, target)) {
+            if (tryPlaceSingleWeb(client, target)) {
+                return;
+            }
+        }
 
         equipBestSword(client);
         faceCharacterOnly(player, target);
 
-        // Dodge enemy by strafing left/right and jumping for high critical damage
+        // Dodge enemy by strafing left/right and jumping for critical hits
         moveAndDodge(client, target, 2.3, true, true);
 
-        if (dist <= 3.8) {
-            boolean isCritFalling = !player.onGround() && player.fallDistance > 0.05F;
+        if (dist <= 3.7) {
+            boolean isCritFalling = !player.onGround() && player.fallDistance > 0.06F;
             float cooldown = player.getAttackStrengthScale(0.0F);
 
-            // Swing on falling crit for maximum damage, or when weapon cooldown is ready
-            if ((isCritFalling && cooldown >= 0.75F) || cooldown >= 0.92F) {
+            if ((isCritFalling && cooldown >= 0.82F) || cooldown >= 0.95F) {
                 client.gameMode.attack(player, target);
                 player.swing(InteractionHand.MAIN_HAND);
             }
         }
     }
 
+    private static boolean isTargetInWeb(Minecraft client, LivingEntity target) {
+        BlockPos pos = target.blockPosition();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (client.level.getBlockState(pos.offset(dx, dy, dz)).is(Blocks.COBWEB)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean tryPlaceSingleWeb(Minecraft client, LivingEntity target) {
+        LocalPlayer player = client.player;
+        BlockPos targetFeet = target.blockPosition();
+
+        if (!client.level.getBlockState(targetFeet).isAir()) {
+            return false;
+        }
+        if (client.level.getBlockState(targetFeet.below()).isAir()) {
+            return false;
+        }
+        if (!selectItem(client, Items.COBWEB)) {
+            return false;
+        }
+
+        placeOnTop(client, targetFeet.below());
+        webCooldown = 70; // 3.5s cooldown so it only places ONE web
+        actionDelay = 2;
+        return true;
+    }
+
+    private static boolean hasGoldenApple(LocalPlayer player) {
+        return hasItemInHotbar(player, Items.ENCHANTED_GOLDEN_APPLE)
+                || hasItemInHotbar(player, Items.GOLDEN_APPLE);
+    }
+
+    private static boolean equipGoldenApple(Minecraft client) {
+        if (selectItem(client, Items.ENCHANTED_GOLDEN_APPLE)) {
+            return true;
+        }
+        return selectItem(client, Items.GOLDEN_APPLE);
+    }
+
+    /**
+     * Speed Elytra Mace Bot:
+     * - Auto swaps Elytra onto chestplate slot to glide/boost with speed toward target
+     * - Uses Wind Charge / Firework / Spear lunge for high speed air dive
+     * - Does NOT punch spam on ground; waits for falling speed, then auto-swaps Chestplate + Mace for 1-hit smash
+     */
+    private static void tickMace(Minecraft client, LivingEntity target) {
+        LocalPlayer player = client.player;
+        client.options.keyUse.setDown(false);
+
+        double dist = player.distanceTo(target);
+        boolean airborne = !player.onGround();
+        boolean fallingFast = airborne && (player.fallDistance > 1.2F || player.getDeltaMovement().y < -0.12);
+
+        faceCharacterOnly(player, target);
+        moveAndDodge(client, target, 1.4, true, false);
+
+        // 1. AUTO SWAP CHESTPLATE + MACE SMASH when falling onto the enemy
+        if ((fallingFast || player.isFallFlying()) && dist <= 4.6 && maceSwingCooldown == 0) {
+            // Auto swap Chestplate back on right before hitting
+            if (isWearingElytra(player)) {
+                swapChestArmor(client, false);
+            }
+
+            if (selectItem(client, Items.MACE)) {
+                client.gameMode.attack(player, target);
+                player.swing(InteractionHand.MAIN_HAND);
+                maceSwingCooldown = 10;
+                return;
+            }
+        }
+
+        // 2. If airborne and not gliding yet, equip Elytra and activate glide + speed boost
+        if (airborne && dist > 3.2 && hasElytraAvailable(player)) {
+            if (!isWearingElytra(player)) {
+                swapChestArmor(client, true);
+                return;
+            }
+
+            if (!player.isFallFlying() && player.getDeltaMovement().y < 0.0) {
+                player.startFallFlying();
+                player.connection.send(new ServerboundPlayerCommandPacket(
+                        player,
+                        ServerboundPlayerCommandPacket.Action.START_FALL_FLYING
+                ));
+            }
+
+            if (player.isFallFlying()) {
+                // Speed glide boost toward target
+                Vec3 dir = target.position().add(0, 1.0, 0).subtract(player.position()).normalize();
+                player.setDeltaMovement(dir.x * 1.35, dir.y * 0.85, dir.z * 1.35);
+
+                if (fireworkCooldown == 0 && selectItem(client, Items.FIREWORK_ROCKET)) {
+                    client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                    player.swing(InteractionHand.MAIN_HAND);
+                    fireworkCooldown = 18;
+                    return;
+                }
+            }
+        }
+
+        // 3. Spear Lunge for extra speed when closing distance
+        if (dist > 3.2 && dist <= 8.5 && lungeCooldown == 0 && equipSpearOrTrident(client)) {
+            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+            Vec3 dir = target.position().subtract(player.position()).normalize();
+            player.setDeltaMovement(dir.x * 1.15, Math.max(player.getDeltaMovement().y, 0.48), dir.z * 1.15);
+            lungeCooldown = 20;
+            return;
+        }
+
+        // 4. Launch into the air using Wind Charge (or Jump if no Wind Charge)
+        if (player.onGround() && dist <= 9.0) {
+            if (windChargeCooldown == 0 && selectItem(client, Items.WIND_CHARGE)) {
+                client.options.keyJump.setDown(true);
+                client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND);
+                Vec3 dir = target.position().subtract(player.position()).normalize();
+                player.setDeltaMovement(dir.x * 0.65, 0.95, dir.z * 0.65);
+                windChargeCooldown = 14;
+                return;
+            } else {
+                client.options.keyJump.setDown(true);
+            }
+        }
+    }
+
+    private static boolean isWearingElytra(LocalPlayer player) {
+        return player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA);
+    }
+
+    private static boolean hasElytraAvailable(LocalPlayer player) {
+        if (isWearingElytra(player)) return true;
+        return findInventorySlot(player, Items.ELYTRA) != -1;
+    }
+
+    /**
+     * Safely swaps between Elytra and Chestplate in Chest Armor Slot (slot 6) with cooldown to avoid Bad Packet kicks.
+     */
+    private static void swapChestArmor(Minecraft client, boolean equipElytra) {
+        if (chestSwapCooldown > 0 || swappedSlotThisTick) {
+            return;
+        }
+
+        LocalPlayer player = client.player;
+        int slot = equipElytra ? findInventorySlot(player, Items.ELYTRA) : findBestChestplateSlot(player);
+        if (slot == -1) {
+            return;
+        }
+
+        if (slot < 9) {
+            // Single atomic SWAP packet between Chest slot (6) and Hotbar slot (0..8)
+            client.gameMode.handleInventoryMouseClick(
+                    player.inventoryMenu.containerId,
+                    6,
+                    slot,
+                    ClickType.SWAP,
+                    player
+            );
+            swappedSlotThisTick = true;
+            chestSwapCooldown = 6;
+        }
+    }
+
+    private static int findBestChestplateSlot(LocalPlayer player) {
+        Item[] chests = {
+            Items.NETHERITE_CHESTPLATE,
+            Items.DIAMOND_CHESTPLATE,
+            Items.IRON_CHESTPLATE,
+            Items.GOLDEN_CHESTPLATE,
+            Items.CHAINMAIL_CHESTPLATE,
+            Items.LEATHER_CHESTPLATE
+        };
+
+        for (Item chest : chests) {
+            int slot = findInventorySlot(player, chest);
+            if (slot != -1) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
     private static void tickCrystal(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
+        client.options.keyUse.setDown(false);
         double dist = player.distanceTo(target);
 
         // 1. Auto Pearl when far
@@ -284,108 +531,21 @@ public final class CombatBot {
         return false;
     }
 
-    private static void tickMace(Minecraft client, LivingEntity target) {
-        LocalPlayer player = client.player;
-        boolean hasElytra = player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA) || player.isFallFlying();
-
-        if (hasElytra) {
-            // Wearing Elytra -> Elytra + Spear + Mace
-            tickElytraSpearMace(client, target);
-        } else {
-            // No Elytra -> Wind Charge + Spear + Mace
-            tickWindSpearMace(client, target);
-        }
-    }
-
-    private static void tickElytraSpearMace(Minecraft client, LivingEntity target) {
-        LocalPlayer player = client.player;
-        double dist = player.distanceTo(target);
-        boolean airborne = !player.onGround();
-
-        faceCharacterOnly(player, target);
-        moveAndDodge(client, target, 1.5, true, true);
-
-        // 1. Mid-air Mace Swap Smash when in range
-        if (airborne && dist <= 4.5 && selectItem(client, Items.MACE)) {
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
-            equipSpearOrSword(client);
-            return;
-        }
-
-        // 2. Spear lunge toward enemy
-        if (dist > 3.0 && dist <= 8.0 && lungeCooldown == 0 && equipSpearOrTrident(client)) {
-            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-            Vec3 dir = target.position().subtract(player.position()).normalize();
-            player.setDeltaMovement(dir.x * 0.95, Math.max(player.getDeltaMovement().y, 0.4), dir.z * 0.95);
-            lungeCooldown = 22;
-            return;
-        }
-
-        // 3. Firework boost if gliding with Elytra
-        if (player.isFallFlying() && dist > 5.5 && fireworkCooldown == 0 && selectItem(client, Items.FIREWORK_ROCKET)) {
-            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-            player.swing(InteractionHand.MAIN_HAND);
-            fireworkCooldown = 25;
-            return;
-        }
-
-        // 4. Melee attack with Spear/Sword
-        equipSpearOrSword(client);
-        if (dist <= 3.7 && player.getAttackStrengthScale(0.0F) >= 0.9F) {
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
-        }
-    }
-
-    private static void tickWindSpearMace(Minecraft client, LivingEntity target) {
-        LocalPlayer player = client.player;
-        double dist = player.distanceTo(target);
-        boolean falling = !player.onGround() && player.getDeltaMovement().y < -0.05;
-
-        faceCharacterOnly(player, target);
-        moveAndDodge(client, target, 1.8, true, true);
-
-        // 1. Mid-air Mace Swap Smash right before landing on target
-        if (falling && dist <= 4.4 && selectItem(client, Items.MACE)) {
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
-            equipSpearOrSword(client);
-            return;
-        }
-
-        // 2. Spear Lunge when closing gap
-        if (dist > 3.0 && dist <= 7.5 && lungeCooldown == 0 && equipSpearOrTrident(client)) {
-            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-            Vec3 dir = target.position().subtract(player.position()).normalize();
-            player.setDeltaMovement(dir.x * 0.95, Math.max(player.getDeltaMovement().y, 0.38), dir.z * 0.95);
-            lungeCooldown = 22;
-            return;
-        }
-
-        // 3. Wind Charge launch when on ground near enemy
-        if (player.onGround() && dist <= 5.5 && windChargeCooldown == 0 && selectItem(client, Items.WIND_CHARGE)) {
-            client.options.keyJump.setDown(true);
-            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-            player.swing(InteractionHand.MAIN_HAND);
-            player.setDeltaMovement(player.getDeltaMovement().x, 0.85, player.getDeltaMovement().z);
-            windChargeCooldown = 18;
-            return;
-        }
-
-        // 4. Hold Spear/Sword and attack in melee
-        equipSpearOrSword(client);
-        if (dist <= 3.7 && player.getAttackStrengthScale(0.0F) >= 0.9F) {
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
-        }
-    }
-
     /**
      * Rotates ONLY the character body/head visually without touching the player's camera/screen.
      */
     private static void faceCharacterOnly(LocalPlayer player, Entity target) {
         faceCharacterPos(player, new Vec3(target.getX(), target.getEyeY() - 0.2, target.getZ()));
+    }
+
+    private static void faceCharacterAway(LocalPlayer player, Entity target) {
+        Vec3 eye = player.getEyePosition();
+        double dx = eye.x - target.getX();
+        double dz = eye.z - target.getZ();
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+
+        player.yBodyRot = yaw;
+        player.yHeadRot = yaw;
     }
 
     private static void faceCharacterPos(LocalPlayer player, Vec3 targetPos) {
@@ -396,6 +556,25 @@ public final class CombatBot {
 
         player.yBodyRot = yaw;
         player.yHeadRot = yaw;
+    }
+
+    private static void moveAwayFromTarget(Minecraft client, LivingEntity target) {
+        LocalPlayer player = client.player;
+        double dx = player.getX() - target.getX();
+        double dz = player.getZ() - target.getZ();
+        float awayYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float diff = Mth.wrapDegrees(awayYaw - player.getYRot());
+        double rad = Math.toRadians(diff);
+
+        double moveForward = Math.cos(rad);
+        double moveLeft = Math.sin(rad);
+
+        client.options.keyUp.setDown(moveForward > 0.25);
+        client.options.keyDown.setDown(moveForward < -0.25);
+        client.options.keyLeft.setDown(moveLeft < -0.25);
+        client.options.keyRight.setDown(moveLeft > 0.25);
+        client.options.keySprint.setDown(moveForward > 0.25);
+        client.options.keyJump.setDown(player.horizontalCollision && player.onGround());
     }
 
     /**
@@ -412,7 +591,7 @@ public final class CombatBot {
         double dist = player.distanceTo(target);
 
         strafeTimer++;
-        if (strafeTimer > 18 || player.horizontalCollision) {
+        if (strafeTimer > 16 || player.horizontalCollision) {
             strafeDir = -strafeDir;
             strafeTimer = 0;
         }
@@ -424,9 +603,8 @@ public final class CombatBot {
         double rad = Math.toRadians(diff);
 
         double forwardIntent = dist > stopDistance ? 1.0 : (dist < stopDistance - 0.7 ? -0.5 : 0.0);
-        double strafeIntent = (dodgeStrafe && dist <= 4.5) ? strafeDir * 0.85 : 0.0;
+        double strafeIntent = (dodgeStrafe && dist <= 4.8) ? strafeDir * 0.9 : 0.0;
 
-        // Convert world-relative intent into camera-relative WASD presses
         double moveForward = forwardIntent * Math.cos(rad) - strafeIntent * Math.sin(rad);
         double moveLeft = forwardIntent * Math.sin(rad) + strafeIntent * Math.cos(rad);
 
@@ -600,16 +778,22 @@ public final class CombatBot {
         return false;
     }
 
+    /**
+     * Clean vanilla slot selection (no duplicate ServerboundSetCarriedItemPacket to avoid Bad Packet kicks).
+     */
     private static boolean selectItem(Minecraft client, Item item) {
         LocalPlayer player = client.player;
         if (player.getMainHandItem().is(item)) {
             return true;
         }
+        if (swappedSlotThisTick) {
+            return false;
+        }
 
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(item)) {
                 player.getInventory().setSelectedSlot(i);
-                player.connection.send(new ServerboundSetCarriedItemPacket(i));
+                swappedSlotThisTick = true;
                 return true;
             }
         }
@@ -618,23 +802,28 @@ public final class CombatBot {
 
     private static boolean equipSpearOrTrident(Minecraft client) {
         LocalPlayer player = client.player;
+        ItemStack main = player.getMainHandItem();
+        if (!main.isEmpty()) {
+            String mainId = BuiltInRegistries.ITEM.getKey(main.getItem()).getPath();
+            if (mainId.contains("spear") || main.is(Items.TRIDENT)) {
+                return true;
+            }
+        }
+        if (swappedSlotThisTick) {
+            return false;
+        }
+
         for (int i = 0; i < 9; i++) {
             ItemStack stack = player.getInventory().getItem(i);
             if (stack.isEmpty()) continue;
             String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
             if (id.contains("spear") || stack.is(Items.TRIDENT)) {
                 player.getInventory().setSelectedSlot(i);
-                player.connection.send(new ServerboundSetCarriedItemPacket(i));
+                swappedSlotThisTick = true;
                 return true;
             }
         }
         return false;
-    }
-
-    private static void equipSpearOrSword(Minecraft client) {
-        if (!equipSpearOrTrident(client)) {
-            equipBestSword(client);
-        }
     }
 
     private static boolean equipBestSword(Minecraft client) {
