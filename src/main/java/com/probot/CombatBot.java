@@ -1,20 +1,19 @@
 package com.probot;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
-import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -27,482 +26,483 @@ import java.util.List;
 
 public class CombatBot {
     private static int crystalPlaceCooldown = 0;
-    private static int crystalAttackCooldown = 0;
+    private static int crystalBreakCooldown = 0;
     private static int attackCooldown = 0;
-    private static int pearlCooldown = 0;
     private static int webCooldown = 0;
+    private static int pearlCooldown = 0;
+    private static int obsidianCooldown = 0;
     private static int anchorCooldown = 0;
-    private static int maceActionCooldown = 0;
-    private static int fireworkCooldown = 0;
     private static int windChargeCooldown = 0;
+    private static int fireworkCooldown = 0;
     private static int armorSwapCooldown = 0;
+    private static int totemTickCounter = 0;
 
     private static int strafeTimer = 0;
     private static int strafeDir = 1;
     private static boolean isEatingGap = false;
     private static boolean didHitBeforeCrystal = false;
-    private static int totemDelayCounter = 0;
 
-    // Auto Mace High-Dive State
-    private static boolean maceDescending = false;
+    // Auto Mace state machine: 0 = GROUND, 1 = CLIMBING_HIGH, 2 = DIVING_SMASH
+    private static int macePhase = 0;
     private static int maceAirTicks = 0;
+    private static int maceRocketsUsed = 0;
 
     public static void tick(Minecraft client) {
-        LocalPlayer player = client.player;
-        if (player == null || client.level == null || client.gameMode == null) return;
+        Player player = client.player;
+        Level level = client.level;
+        if (player == null || level == null || !player.isAlive()) {
+            stopMovement(client);
+            resetMaceState();
+            return;
+        }
 
-        // Always tick Auto Totem even if combat modes are off
+        // 1. Always run Auto Totem first
         tickAutoTotem(client, player);
 
-        if (!CombatMode.isEnabled()) {
-            stopUsingIfNeeded(client);
+        if (CombatMode.CURRENT == CombatMode.Mode.OFF) {
+            if (isEatingGap) {
+                client.options.keyUse.setDown(false);
+                isEatingGap = false;
+            }
+            resetMaceState();
             return;
         }
 
         if (crystalPlaceCooldown > 0) crystalPlaceCooldown--;
-        if (crystalAttackCooldown > 0) crystalAttackCooldown--;
+        if (crystalBreakCooldown > 0) crystalBreakCooldown--;
         if (attackCooldown > 0) attackCooldown--;
-        if (pearlCooldown > 0) pearlCooldown--;
         if (webCooldown > 0) webCooldown--;
+        if (pearlCooldown > 0) pearlCooldown--;
+        if (obsidianCooldown > 0) obsidianCooldown--;
         if (anchorCooldown > 0) anchorCooldown--;
-        if (maceActionCooldown > 0) maceActionCooldown--;
-        if (fireworkCooldown > 0) fireworkCooldown--;
         if (windChargeCooldown > 0) windChargeCooldown--;
+        if (fireworkCooldown > 0) fireworkCooldown--;
         if (armorSwapCooldown > 0) armorSwapCooldown--;
 
-        LivingEntity target = findTarget(client, player);
+        LivingEntity target = findTarget(player, level);
         if (target == null) {
-            maceDescending = false;
-            maceAirTicks = 0;
-            releaseMovement(client);
-            stopUsingIfNeeded(client);
+            stopMovement(client);
+            resetMaceState();
             return;
         }
 
-        if (CombatMode.isSwordMode()) {
-            tickSword(client, player, target);
-        } else if (CombatMode.isCrystalMode()) {
-            tickCrystal(client, player, target);
-        } else if (CombatMode.isMaceMode()) {
-            tickMace(client, player, target);
+        switch (CombatMode.CURRENT) {
+            case SWORD -> {
+                resetMaceState();
+                tickSword(client, player, level, target);
+            }
+            case CRYSTAL -> {
+                resetMaceState();
+                tickCrystal(client, player, level, target);
+            }
+            case MACE -> tickMace(client, player, target);
+            default -> {}
         }
     }
 
-    // =========================================================================
-    // AUTO TOTEM (1ms / 1s / 2s)
-    // =========================================================================
-    private static void tickAutoTotem(Minecraft client, LocalPlayer player) {
-        if (!TargetSettings.autoTotem || client.gameMode == null) return;
+    private static void resetMaceState() {
+        macePhase = 0;
+        maceAirTicks = 0;
+        maceRocketsUsed = 0;
+    }
+
+    // =========================================================
+    // 1. AUTO TOTEM (1ms / 1s / 2s)
+    // =========================================================
+    private static void tickAutoTotem(Minecraft client, Player player) {
+        if (!TargetSettings.autoTotem) {
+            totemTickCounter = 0;
+            return;
+        }
 
         if (player.getOffhandItem().is(Items.TOTEM_OF_UNDYING)) {
-            totemDelayCounter = 0;
+            totemTickCounter = 0;
+            return;
+        }
+
+        totemTickCounter++;
+        if (totemTickCounter < TargetSettings.totemDelay.ticks) {
             return;
         }
 
         int totemSlot = findInventorySlot(player, Items.TOTEM_OF_UNDYING);
-        if (totemSlot == -1) return;
-
-        totemDelayCounter++;
-        if (totemDelayCounter < TargetSettings.totemDelay.ticks) {
-            return;
-        }
+        if (totemSlot == -1 || client.gameMode == null) return;
 
         int containerSlot = totemSlot < 9 ? totemSlot + 36 : totemSlot;
-        int syncId = player.inventoryMenu.containerId;
-
-        // Swap directly into offhand (slot 40)
-        client.gameMode.handleInventoryMouseClick(syncId, containerSlot, 40, ClickType.SWAP, player);
-        totemDelayCounter = 0;
+        client.gameMode.handleInventoryMouseClick(
+            player.inventoryMenu.containerId,
+            containerSlot,
+            40,
+            ClickType.SWAP,
+            player
+        );
+        totemTickCounter = 0;
     }
 
-    // =========================================================================
-    // 1. AUTO CPVP BOT (SWORD + 1 WEB + DODGE + LOW HP RUN & GAP)
-    // =========================================================================
-    private static void tickSword(Minecraft client, LocalPlayer player, LivingEntity target) {
-        double dist = player.distanceTo(target);
+    // =========================================================
+    // 2. AUTO CPVP SWORD BOT (Dodge + Crit + 1 Web + Low HP Gap)
+    // =========================================================
+    private static void tickSword(Minecraft client, Player player, Level level, LivingEntity target) {
         float totalHp = player.getHealth() + player.getAbsorptionAmount();
-
         boolean lowHp = TargetSettings.autoRunAndGap && totalHp <= 9.0F;
-        boolean keepHealing = TargetSettings.autoRunAndGap && isEatingGap && totalHp < 16.0F;
-        boolean needHeal = (lowHp || keepHealing) && hasGapple(player);
+        boolean needHeal = TargetSettings.autoRunAndGap && (lowHp || (isEatingGap && totalHp < 16.0F));
 
         if (needHeal) {
-            isEatingGap = true;
-
-            if (TargetSettings.autoWeb && dist <= 4.2 && webCooldown == 0 && !isTargetInWeb(client, target)) {
-                if (placeSingleWebAtEnemy(client, player, target)) {
+            if (TargetSettings.autoWeb && webCooldown == 0 && !isTargetInWeb(level, target) && player.distanceToSqr(target) <= 20.0) {
+                int webSlot = findHotbarItem(player, Items.COBWEB);
+                if (webSlot != -1) {
+                    placeBlockAt(client, player, webSlot, target.blockPosition());
                     webCooldown = 70;
                 }
             }
 
-            moveAwayFromTarget(client, player, target);
-            eatGapple(client, player);
-            return;
-        } else {
-            stopUsingIfNeeded(client);
+            int gapSlot = findHotbarItem(player, Items.ENCHANTED_GOLDEN_APPLE);
+            if (gapSlot == -1) gapSlot = findHotbarItem(player, Items.GOLDEN_APPLE);
+
+            if (gapSlot != -1) {
+                selectSlot(player, gapSlot);
+                moveAwayFromTarget(client, player, target);
+                client.options.keyUse.setDown(true);
+                isEatingGap = true;
+                return;
+            }
         }
 
-        if (TargetSettings.autoWeb && dist <= 3.8 && webCooldown == 0 && !isTargetInWeb(client, target)) {
-            if (placeSingleWebAtEnemy(client, player, target)) {
+        if (isEatingGap) {
+            client.options.keyUse.setDown(false);
+            isEatingGap = false;
+        }
+
+        double distSq = player.distanceToSqr(target);
+
+        if (TargetSettings.autoWeb && webCooldown == 0 && distSq <= 16.0 && !isTargetInWeb(level, target)) {
+            int webSlot = findHotbarItem(player, Items.COBWEB);
+            if (webSlot != -1) {
+                placeBlockAt(client, player, webSlot, target.blockPosition());
                 webCooldown = 70;
                 return;
             }
         }
 
-        moveAndDodge(client, player, target, 2.5);
-        selectBestMeleeWeapon(player);
+        equipBestSword(player);
+        moveAndDodge(client, player, target, 2.3);
 
-        boolean canCritJump = player.onGround() && dist <= 3.4 && !player.isInWater();
-        if (canCritJump) {
-            client.options.keyJump.setDown(true);
-        } else if (player.onGround()) {
-            client.options.keyJump.setDown(false);
+        if (distSq <= 14.0 && player.onGround()) {
+            player.jumpFromGround();
         }
 
-        boolean isFallingForCrit = !player.onGround() && player.getDeltaMovement().y < -0.05;
-        boolean readyToSwing = player.getAttackStrengthScale(0.5F) >= 0.92F;
+        double dy = player.getDeltaMovement().y;
+        boolean fallingCritReady = !player.onGround() && dy < -0.08;
+        boolean cooldownReady = player.getAttackStrengthScale(0.5F) >= 0.92F;
 
-        if (dist <= 3.25 && attackCooldown == 0 && readyToSwing) {
-            if (isFallingForCrit || player.onGround()) {
-                rotateCharacterOnly(player, target.getEyePosition());
-                client.gameMode.attack(player, target);
-                player.swing(InteractionHand.MAIN_HAND);
+        if (distSq <= 10.5 && attackCooldown == 0 && cooldownReady) {
+            if (fallingCritReady || player.onGround()) {
+                attackEntity(client, player, target);
                 attackCooldown = 4;
             }
         }
     }
 
-    // Aggressive sword attack used by Crystal Bot (NEVER runs away)
-    private static void attackWithSwordAggressively(Minecraft client, LocalPlayer player, LivingEntity target) {
-        stopUsingIfNeeded(client);
-        double dist = player.distanceTo(target);
-
-        moveAggressiveToward(client, player, target, 2.3);
-        selectBestMeleeWeapon(player);
-
-        if (player.onGround() && dist <= 3.4) {
-            client.options.keyJump.setDown(true);
-        } else {
-            client.options.keyJump.setDown(false);
+    private static void attackWithSwordAggressively(Minecraft client, Player player, LivingEntity target) {
+        if (isEatingGap) {
+            client.options.keyUse.setDown(false);
+            isEatingGap = false;
         }
 
-        if (dist <= 3.3 && attackCooldown == 0 && player.getAttackStrengthScale(0.5F) >= 0.9F) {
-            rotateCharacterOnly(player, target.getEyePosition());
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
+        equipBestSword(player);
+        moveAggressiveToward(client, player, target, 2.0);
+
+        double distSq = player.distanceToSqr(target);
+        if (distSq <= 14.0 && player.onGround()) {
+            player.jumpFromGround();
+        }
+
+        if (distSq <= 11.5 && attackCooldown == 0 && player.getAttackStrengthScale(0.5F) >= 0.9F) {
+            attackEntity(client, player, target);
             attackCooldown = 4;
         }
     }
 
-    // =========================================================================
-    // 2. AUTO MACE BOT (HIGH-ALTITUDE ELYTRA + FIREWORK + WIND CHARGE + DIVE SMASH)
-    // =========================================================================
-    private static void tickMace(Minecraft client, LocalPlayer player, LivingEntity target) {
-        stopUsingIfNeeded(client);
+    // =========================================================
+    // 3. AUTO MACE BOT (High Altitude Elytra Climb -> Chestplate Dive Smash)
+    // =========================================================
+    private static void tickMace(Minecraft client, Player player, LivingEntity target) {
+        int maceSlot = findHotbarItem(player, Items.MACE);
+        int windChargeSlot = findHotbarItem(player, Items.WIND_CHARGE);
+        int fireworkSlot = findHotbarItem(player, Items.FIREWORK_ROCKET);
+        int spearSlot = findSpearOrTridentSlot(player);
+        boolean hasElytra = isWearingElytra(player) || findInventorySlot(player, Items.ELYTRA) != -1;
 
-        double dist = player.distanceTo(target);
-        double horizDist = horizontalDistance(player, target);
+        double distSq = player.distanceToSqr(target);
+        double dx = target.getX() - player.getX();
+        double dz = target.getZ() - player.getZ();
+        double horizDist = Math.sqrt(dx * dx + dz * dz);
         double heightAboveTarget = player.getY() - target.getY();
+        double dy = player.getDeltaMovement().y;
 
-        boolean onGround = player.onGround();
-        boolean isFalling = !onGround && player.getDeltaMovement().y < -0.05;
+        faceCharacterOnly(player, target.getEyePosition());
 
-        // -----------------------------------------------------------------
-        // ON GROUND: Reset air state and launch high up into the sky
-        // -----------------------------------------------------------------
-        if (onGround) {
-            maceDescending = false;
+        // ---------------- PHASE 0: ON THE GROUND ----------------
+        if (player.onGround()) {
+            macePhase = 0;
             maceAirTicks = 0;
+            maceRocketsUsed = 0;
+            client.options.keyJump.setDown(false);
+            client.options.keyUse.setDown(false);
 
-            moveAggressiveToward(client, player, target, 1.8);
+            moveAggressiveToward(client, player, target, 1.5);
 
-            // Launch with Wind Charge straight down while jumping
-            if (horizDist <= 18.0 && windChargeCooldown == 0 && selectHotbarItem(player, Items.WIND_CHARGE)) {
-                client.options.keyJump.setDown(true);
+            // Launch into the air with Wind Charge straight down
+            if (windChargeSlot != -1 && windChargeCooldown == 0 && distSq <= 900.0) {
+                selectSlot(player, windChargeSlot);
                 player.jumpFromGround();
-                useItemWithCustomRotationSilent(client, player, InteractionHand.MAIN_HAND, player.getYRot(), 90.0F);
-                windChargeCooldown = 10;
-                maceActionCooldown = 3;
+                useItemWithCustomRotationSilent(client, player, player.getYRot(), 90.0F);
+                windChargeCooldown = 14;
+                macePhase = 1;
                 return;
             }
 
-            // If we have Elytra + Firework, jump off the ground so we can open Elytra in air
-            if (horizDist <= 22.0 && hasItemAnywhere(player, Items.ELYTRA) && hasHotbarItem(player, Items.FIREWORK_ROCKET)) {
-                client.options.keyJump.setDown(true);
+            // If no Wind Charge, jump to start Elytra climb if we have Elytra + Firework
+            if (hasElytra && fireworkSlot != -1 && distSq <= 900.0) {
                 player.jumpFromGround();
+                macePhase = 1;
                 return;
             }
 
-            // Otherwise close-range jump + Mace hit
-            swapChestArmor(client, player, false);
-            if (horizDist <= 4.0) {
-                client.options.keyJump.setDown(true);
-            } else {
-                client.options.keyJump.setDown(false);
-            }
+            // Close range fallback on ground
+            if (distSq <= 11.5 && attackCooldown == 0) {
+                if (maceSlot != -1) selectSlot(player, maceSlot);
+                else if (spearSlot != -1) selectSlot(player, spearSlot);
+                else equipBestSword(player);
 
-            if (dist <= 3.3 && attackCooldown == 0 && player.getAttackStrengthScale(0.5F) >= 0.9F) {
-                if (!selectHotbarItem(player, Items.MACE)) {
-                    selectBestMeleeWeapon(player);
+                if (player.getAttackStrengthScale(0.5F) >= 0.9F) {
+                    attackEntity(client, player, target);
+                    attackCooldown = 4;
                 }
-                rotateCharacterOnly(player, target.getEyePosition());
-                client.gameMode.attack(player, target);
-                player.swing(InteractionHand.MAIN_HAND);
-                attackCooldown = 5;
             }
             return;
         }
 
-        // -----------------------------------------------------------------
-        // IN THE AIR: High Ascend Phase vs High Dive Smash Phase
-        // -----------------------------------------------------------------
+        // ---------------- IN THE AIR ----------------
         maceAirTicks++;
-
-        // Switch to Dive Phase once we are high above the target (>= 10.5 blocks),
-        // or if we have no fireworks left and are already above them,
-        // or after 34 air ticks so we NEVER get stuck in the air!
-        if (!maceDescending) {
-            boolean reachedHighPeak = heightAboveTarget >= 10.5 && horizDist <= 9.0;
-            boolean outOfBoosts = !hasHotbarItem(player, Items.FIREWORK_ROCKET)
-                    && !hasHotbarItem(player, Items.WIND_CHARGE)
-                    && (heightAboveTarget >= 4.0 || isFalling);
-            boolean airTimeout = maceAirTicks >= 34;
-
-            if (reachedHighPeak || outOfBoosts || airTimeout) {
-                maceDescending = true;
-            }
+        if (macePhase == 0) {
+            macePhase = 1;
         }
 
-        // -----------------------------------------------------------------
-        // PHASE A: ASCEND HIGH WITH ELYTRA + FIREWORK / WIND CHARGE / SPEAR
-        // -----------------------------------------------------------------
-        if (!maceDescending) {
-            moveDirectlyToTargetInAir(client, player, target);
+        // Switch from CLIMBING_HIGH (1) to DIVING_SMASH (2) once high above target or rockets used
+        boolean reachedHighAltitude = heightAboveTarget >= 14.0;
+        boolean finishedRocketClimb = maceRocketsUsed >= 2 && maceAirTicks >= 16;
+        boolean noElytraGear = !hasElytra || fireworkSlot == -1;
+        boolean airSafetyTimeout = maceAirTicks >= 30;
 
-            // 1. Equip Elytra while climbing
-            if (hasItemAnywhere(player, Items.ELYTRA)) {
+        if (macePhase == 1 && (reachedHighAltitude || finishedRocketClimb || (noElytraGear && dy < -0.1 && maceAirTicks >= 6) || airSafetyTimeout)) {
+            macePhase = 2;
+        }
+
+        // ---------------- PHASE 1: CLIMBING HIGH WITH ELYTRA + FIREWORK ----------------
+        if (macePhase == 1) {
+            moveAggressiveToward(client, player, target, 0.0);
+
+            // 1. Equip Elytra as soon as we leave the ground
+            if (!isWearingElytra(player) && armorSwapCooldown == 0) {
                 swapChestArmor(client, player, true);
+                armorSwapCooldown = 2;
             }
 
-            // 2. Tap Jump cleanly in air to activate Elytra glide (do not hold forever)
-            if (isEquippingElytra(player)) {
-                if (maceAirTicks == 2 || maceAirTicks == 5 || maceAirTicks == 9) {
-                    client.options.keyJump.setDown(true);
-                } else {
-                    client.options.keyJump.setDown(false);
-                }
+            // 2. Tap jump cleanly in mid-air to open Elytra wings (never hold forever)
+            if (isWearingElytra(player) && (maceAirTicks == 2 || maceAirTicks == 4 || (maceAirTicks == 6 && dy < 0.0))) {
+                client.options.keyJump.setDown(true);
             } else {
                 client.options.keyJump.setDown(false);
             }
 
-            // 3. Boost HIGH UP above the target using Firework Rocket
-            if (isEquippingElytra(player) && fireworkCooldown == 0 && selectHotbarItem(player, Items.FIREWORK_ROCKET)) {
-                // Aim 14 blocks above the target so we rocket high into the sky above them
-                Vec3 highSkyTarget = new Vec3(target.getX(), target.getY() + 14.5, target.getZ());
-                useItemAtTargetSilent(client, player, InteractionHand.MAIN_HAND, highSkyTarget);
-                fireworkCooldown = 14;
-                maceActionCooldown = 3;
+            // 3. Fire Firework Rocket steeply UPWARD (-75 / -55 pitch) toward target to climb high
+            if (isWearingElytra(player) && fireworkSlot != -1 && fireworkCooldown == 0 && maceAirTicks >= 3 && maceRocketsUsed < 2) {
+                selectSlot(player, fireworkSlot);
+                float[] rotsToTarget = getRotationsTo(player, target.position());
+                float climbPitch = heightAboveTarget < 8.0 ? -75.0F : -55.0F;
+                useItemWithCustomRotationSilent(client, player, rotsToTarget[0], climbPitch);
+                maceRocketsUsed++;
+                fireworkCooldown = 10;
                 return;
             }
 
-            // 4. Mid-air Wind Charge boost if not wearing Elytra yet
-            if (!isEquippingElytra(player) && windChargeCooldown == 0 && selectHotbarItem(player, Items.WIND_CHARGE)) {
-                useItemWithCustomRotationSilent(client, player, InteractionHand.MAIN_HAND, player.getYRot(), 90.0F);
-                windChargeCooldown = 12;
-                return;
-            }
-
-            // 5. Spear / Trident lunge upward toward the target
-            if (maceActionCooldown == 0 && selectSpearOrTrident(player)) {
-                Vec3 skyPoint = target.position().add(0, 9.0, 0);
-                useItemAtTargetSilent(client, player, InteractionHand.MAIN_HAND, skyPoint);
-                maceActionCooldown = 12;
-                return;
-            }
-
-            // Keep Mace ready in hand
-            if (!selectHotbarItem(player, Items.MACE)) {
-                selectBestMeleeWeapon(player);
+            // 4. Optional Spear lunge while climbing
+            if (spearSlot != -1 && fireworkCooldown > 0 && maceAirTicks == 7) {
+                selectSlot(player, spearSlot);
+                useItemAtTargetSilent(client, player, target.position().add(0, 6.0, 0));
             }
             return;
         }
 
-        // -----------------------------------------------------------------
-        // PHASE B: HIGH DIVE SMASH (Cancel Elytra immediately & drop with Mace)
-        // -----------------------------------------------------------------
+        // ---------------- PHASE 2: DIVING DOWN & MACE SMASH ----------------
         client.options.keyJump.setDown(false);
+        moveAggressiveToward(client, player, target, 0.0);
 
-        // Immediately swap Elytra back to Chestplate at high altitude so glide cancels
-        // and we drop straight down onto the enemy with full fall distance!
-        swapChestArmor(client, player, false);
-
-        // Steer directly onto the target's head while falling
-        moveDirectlyToTargetInAir(client, player, target);
-
-        // Hold Mace fully charged (do NOT swing early while out of reach)
-        if (!selectHotbarItem(player, Items.MACE)) {
-            selectBestMeleeWeapon(player);
+        // If still horizontally far while high up, glide over the target first
+        if (horizDist > 6.0 && heightAboveTarget > 9.0 && isWearingElytra(player)) {
+            if (maceSlot != -1) selectSlot(player, maceSlot);
+            return;
         }
 
-        // Execute the Mace Smash as soon as we enter hit range while falling
-        if (dist <= 4.6 && attackCooldown == 0) {
-            rotateCharacterOnly(player, target.getEyePosition());
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
-            attackCooldown = 5;
+        // Once above/near the target, IMMEDIATELY swap Elytra -> Chestplate!
+        // This cancels Elytra glide in mid-air so we never get stuck floating and drop straight down
+        if (isWearingElytra(player) && armorSwapCooldown == 0) {
+            swapChestArmor(client, player, false);
+            armorSwapCooldown = 2;
+        }
+
+        // Hold the Mace while falling
+        if (maceSlot != -1) {
+            selectSlot(player, maceSlot);
+        } else if (spearSlot != -1) {
+            selectSlot(player, spearSlot);
+        } else {
+            equipBestSword(player);
+        }
+
+        // Smash the target right before landing
+        if (distSq <= 21.0 && attackCooldown == 0) {
+            attackEntity(client, player, target);
+            attackCooldown = 3;
         }
     }
 
-    // =========================================================================
-    // 3. AUTO CRYSTAL PVP BOT (SAFE PEARL PATHFINDING + SAME-LEVEL HIT + SAFE CRYSTAL)
-    // =========================================================================
-    private static void tickCrystal(Minecraft client, LocalPlayer player, LivingEntity target) {
-        stopUsingIfNeeded(client);
+    // =========================================================
+    // 4. AUTO CRYSTAL PVP BOT (Safe Path-Finding Pearl, Never Runs, Smart Obby/Anchor)
+    // =========================================================
+    private static void tickCrystal(Minecraft client, Player player, Level level, LivingEntity target) {
+        if (isEatingGap) {
+            client.options.keyUse.setDown(false);
+            isEatingGap = false;
+        }
 
-        double dist = player.distanceTo(target);
-        boolean enemyInHole = isEntityInHole(client, target);
-        boolean playerInHole = isEntityInHole(client, player);
+        double distSq = player.distanceToSqr(target);
+        boolean enemyInHole = isEntityInHole(level, target);
+        boolean playerInHole = isEntityInHole(level, player);
         boolean sameLevel = Math.abs(player.getY() - target.getY()) <= 1.25;
 
-        // 1. SAFE AUTO PEARL: Find a clear path/arc over blocks instead of throwing into the floor
+        // 1. SAFE AUTO PEARL: Finds a clear arc/path and never pearls into the floor or walls
         if (TargetSettings.autoPearl && pearlCooldown == 0) {
-            boolean shouldPearlToHole = enemyInHole && dist > 3.6 && !isSameBlockPos(player.blockPosition(), target.blockPosition());
-            boolean shouldPearlCloseGap = dist >= 6.5;
+            boolean shouldPearlIntoHole = enemyInHole && distSq > 4.0 && distSq <= 900.0;
+            boolean shouldPearlCloseGap = distSq > 49.0 && distSq <= 1600.0;
 
-            if (shouldPearlToHole || shouldPearlCloseGap) {
-                float[] safeAngles = findSafePearlAngles(client, player, target, enemyInHole);
-                if (safeAngles != null && selectHotbarItem(player, Items.ENDER_PEARL)) {
-                    useItemWithCustomRotationSilent(client, player, InteractionHand.MAIN_HAND, safeAngles[0], safeAngles[1]);
-                    pearlCooldown = 28;
-                    return;
-                }
-            }
-        }
-
-        // Always push forward aggressively (never walk backward or run away)
-        moveAggressiveToward(client, player, target, 2.2);
-
-        // 2. AUTO ANCHOR WHEN STUCK / IN HOLE / VERY CLOSE
-        if (TargetSettings.autoAnchor && anchorCooldown == 0 && (enemyInHole || playerInHole || dist <= 3.5)) {
-            if (hasHotbarItem(player, Items.RESPAWN_ANCHOR) && hasHotbarItem(player, Items.GLOWSTONE)) {
-                if (trySafeAnchorWithObsidian(client, player, target)) {
-                    anchorCooldown = 12;
-                    return;
-                }
-            }
-        }
-
-        // 3. SAME LEVEL COMBO: Hit enemy first before placing/detonating crystal
-        if (sameLevel && dist <= 3.3 && !didHitBeforeCrystal) {
-            selectBestMeleeWeapon(player);
-            if (player.getAttackStrengthScale(0.5F) >= 0.85F && attackCooldown == 0) {
-                rotateCharacterOnly(player, target.getEyePosition());
-                client.gameMode.attack(player, target);
-                player.swing(InteractionHand.MAIN_HAND);
-                attackCooldown = 4;
-                didHitBeforeCrystal = true;
-                return;
-            }
-        }
-
-        // 4. DETONATE EXISTING SAFE CRYSTAL NEAR TARGET
-        EndCrystal existingCrystal = findSafeCrystalToDetonate(client, player, target);
-        if (existingCrystal != null) {
-            if (crystalAttackCooldown == 0) {
-                rotateCharacterOnly(player, existingCrystal.position());
-                client.gameMode.attack(player, existingCrystal);
-                player.swing(InteractionHand.MAIN_HAND);
-                crystalAttackCooldown = 2;
-                didHitBeforeCrystal = false;
-            }
-            return;
-        }
-
-        // 5. PLACE CRYSTAL ON EXISTING SMART OBBY/BEDROCK BASE
-        BlockPos crystalBase = findSmartCrystalBase(client, player, target);
-        if (crystalBase != null) {
-            if (crystalPlaceCooldown == 0 && selectHotbarItem(player, Items.END_CRYSTAL)) {
-                placeOnBlockTop(client, player, crystalBase);
-                crystalPlaceCooldown = 2;
-                return;
-            }
-        }
-
-        // 6. PLACE 1 SMART OBSIDIAN (Only when no base exists and safe for player)
-        if (TargetSettings.autoObsidian && crystalBase == null && crystalPlaceCooldown == 0) {
-            BlockPos obbyPos = findSmartObsidianSpot(client, player, target);
-            if (obbyPos != null && selectHotbarItem(player, Items.OBSIDIAN)) {
-                placeBlockAt(client, player, obbyPos);
-                crystalPlaceCooldown = 3;
-                return;
-            }
-        }
-
-        // 7. FALLBACK: Aggressive sword combat (NEVER runs away)
-        attackWithSwordAggressively(client, player, target);
-    }
-
-    // =========================================================================
-    // SAFE PEARL BALLISTIC TRAJECTORY & PATH FINDER
-    // =========================================================================
-    private static float[] findSafePearlAngles(Minecraft client, LocalPlayer player, LivingEntity target, boolean enemyInHole) {
-        if (client.level == null) return null;
-
-        Vec3 eyePos = player.getEyePosition();
-        Vec3 goalPos = enemyInHole
-                ? Vec3.atCenterOf(target.blockPosition()).add(0, 0.5, 0)
-                : target.position().add(0, 0.5, 0);
-
-        double dx = goalPos.x - eyePos.x;
-        double dz = goalPos.z - eyePos.z;
-        float baseYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-
-        // Candidate yaw offsets (allows curving around nearby pillars/walls)
-        float[] yawOffsets = new float[]{0.0F, -5.0F, 5.0F, -10.0F, 10.0F};
-
-        float[] bestAngles = null;
-        double bestScore = Double.MAX_VALUE;
-
-        for (float yawOff : yawOffsets) {
-            float testYaw = wrapDegrees(baseYaw + yawOff);
-
-            // Test pitches from slightly downward (8 deg) up to high lob arc (-55 deg)
-            // Avoids aiming down into the floor in front of the player
-            for (float testPitch = -6.0F; testPitch >= -54.0F; testPitch -= 3.0F) {
-                double score = simulatePearlTrajectory(client, player, eyePos, goalPos, testYaw, testPitch);
-                if (score < bestScore) {
-                    bestScore = score;
-                    bestAngles = new float[]{testYaw, testPitch};
-                }
-            }
-
-            // Also check gentle downward pitches only if player is significantly higher than target
-            if (player.getY() - target.getY() >= 2.5) {
-                for (float testPitch = 8.0F; testPitch <= 26.0F; testPitch += 3.0F) {
-                    double score = simulatePearlTrajectory(client, player, eyePos, goalPos, testYaw, testPitch);
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestAngles = new float[]{testYaw, testPitch};
+            if (shouldPearlIntoHole || shouldPearlCloseGap) {
+                int pearlSlot = findHotbarItem(player, Items.ENDER_PEARL);
+                if (pearlSlot != -1) {
+                    float[] safePearlRots = findSafePearlRotation(level, player, target, enemyInHole);
+                    if (safePearlRots != null) {
+                        selectSlot(player, pearlSlot);
+                        useItemWithCustomRotationSilent(client, player, safePearlRots[0], safePearlRots[1]);
+                        pearlCooldown = 35;
+                        return;
+                    } else {
+                        // Path is blocked right now: walk around the obstacle to find an opening
+                        moveAroundObstacleToward(client, player, level, target);
                     }
                 }
             }
         }
 
-        return bestAngles;
+        // 2. Always move aggressively toward the enemy (never backs up)
+        moveAggressiveToward(client, player, target, enemyInHole ? 0.8 : 2.2);
+
+        // 3. Break existing End Crystal near the enemy if safe for us
+        EndCrystal targetCrystal = findSafeCrystalToDetonate(level, player, target);
+        if (targetCrystal != null && crystalBreakCooldown == 0) {
+            attackEntity(client, player, targetCrystal);
+            crystalBreakCooldown = 2;
+            didHitBeforeCrystal = false;
+            return;
+        }
+
+        // 4. Same level & close: Hit the enemy first with sword, then crystal
+        if (sameLevel && distSq <= 11.5 && !didHitBeforeCrystal && attackCooldown == 0) {
+            equipBestSword(player);
+            if (player.getAttackStrengthScale(0.5F) >= 0.85F) {
+                attackEntity(client, player, target);
+                attackCooldown = 3;
+                didHitBeforeCrystal = true;
+                return;
+            }
+        }
+
+        // 5. Auto Anchor when stuck/close or in hole: go in, place safety Obsidian, then Anchor
+        if (TargetSettings.autoAnchor && anchorCooldown == 0 && (enemyInHole || playerInHole || distSq <= 12.0)) {
+            if (trySafeAnchorWithObsidian(client, player, level, target)) {
+                anchorCooldown = 10;
+                return;
+            }
+        }
+
+        // 6. Place & break End Crystal on valid Obsidian/Bedrock near enemy
+        int crystalSlot = findHotbarItem(player, Items.END_CRYSTAL);
+        if (crystalSlot != -1) {
+            BlockPos bestBase = findSmartCrystalBase(level, player, target);
+            if (bestBase != null && crystalPlaceCooldown == 0) {
+                placeCrystalOnBase(client, player, crystalSlot, bestBase);
+                crystalPlaceCooldown = 2;
+                didHitBeforeCrystal = false;
+                return;
+            }
+
+            // 7. Place 1 smart Obsidian at enemy feet level if no base exists
+            if (bestBase == null && TargetSettings.autoObsidian && obsidianCooldown == 0) {
+                int obbySlot = findHotbarItem(player, Items.OBSIDIAN);
+                if (obbySlot != -1) {
+                    BlockPos obbyPos = findSmartObsidianSpot(level, player, target);
+                    if (obbyPos != null) {
+                        placeBlockAt(client, player, obbySlot, obbyPos);
+                        obsidianCooldown = 10;
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 8. Fallback: fight aggressively with sword (never retreats)
+        attackWithSwordAggressively(client, player, target);
     }
 
-    /**
-     * Simulates Minecraft Ender Pearl physics (speed = 1.5, drag = 0.99, gravity = 0.03)
-     * and checks every step for solid blocks so it NEVER throws a pearl into the floor or wall.
-     */
-    private static double simulatePearlTrajectory(
-            Minecraft client,
-            LocalPlayer player,
-            Vec3 startPos,
-            Vec3 goalPos,
-            float yaw,
-            float pitch
-    ) {
+    // =========================================================
+    // SAFE PEARL TRAJECTORY & PATH FINDER
+    // =========================================================
+    private static float[] findSafePearlRotation(Level level, Player player, LivingEntity target, boolean enemyInHole) {
+        Vec3 targetCenter = enemyInHole
+            ? Vec3.atBottomCenterOf(target.blockPosition()).add(0, 0.5, 0)
+            : target.position().add(0, 0.5, 0);
+
+        float[] baseRots = getRotationsTo(player, targetCenter);
+        float baseYaw = baseRots[0];
+
+        // Candidate yaw offsets (straight first, then slight left/right openings around obstacles)
+        float[] yawOffsets = {0.0F, -7.0F, 7.0F, -14.0F, 14.0F, -22.0F, 22.0F, -32.0F, 32.0F};
+        // Candidate upward pitches (never positive/downward so it NEVER pearls into the ground!)
+        float[] pitches = enemyInHole
+            ? new float[]{-28.0F, -35.0F, -42.0F, -22.0F, -48.0F, -16.0F, -55.0F}
+            : new float[]{-14.0F, -20.0F, -26.0F, -10.0F, -32.0F, -6.0F, -38.0F, -45.0F};
+
+        float[] bestRots = null;
+        double bestScore = Double.MAX_VALUE;
+
+        for (float yawOff : yawOffsets) {
+            float testYaw = wrapDegrees(baseYaw + yawOff);
+            for (float testPitch : pitches) {
+                double score = simulatePearlPathScore(level, player, targetCenter, testYaw, testPitch);
+                if (score >= 0.0 && score < bestScore) {
+                    bestScore = score;
+                    bestRots = new float[]{testYaw, testPitch};
+                    if (score <= 1.2) {
+                        return bestRots;
+                    }
+                }
+            }
+        }
+
+        return bestRots;
+    }
+
+    private static double simulatePearlPathScore(Level level, Player player, Vec3 targetCenter, float yaw, float pitch) {
         double yawRad = Math.toRadians(yaw);
         double pitchRad = Math.toRadians(pitch);
 
@@ -510,186 +510,194 @@ public class CombatBot {
         double vy = -Math.sin(pitchRad) * 1.5;
         double vz = Math.cos(yawRad) * Math.cos(pitchRad) * 1.5;
 
-        Vec3 pos = startPos;
-        Vec3 vel = new Vec3(vx, vy, vz);
+        Vec3 pos = player.getEyePosition();
+        Vec3 lastSafePos = pos;
 
-        for (int tick = 0; tick < 55; tick++) {
-            Vec3 nextPos = pos.add(vel);
-
-            // Ray-step along this tick's movement (4 sub-steps per tick) to catch walls/floors accurately
+        for (int tick = 0; tick < 45; tick++) {
             for (int step = 1; step <= 4; step++) {
-                double t = step / 4.0;
-                Vec3 sample = pos.lerp(nextPos, t);
-                BlockPos bpos = BlockPos.containing(sample);
+                double frac = step / 4.0;
+                Vec3 sample = pos.add(vx * frac, vy * frac, vz * frac);
+                BlockPos sampleBlock = BlockPos.containing(sample.x, sample.y, sample.z);
 
-                // Ignore the block the player's own head is inside on tick 0
-                if (tick == 0 && bpos.equals(BlockPos.containing(startPos))) {
-                    continue;
-                }
-
-                BlockState state = client.level.getBlockState(bpos);
-                if (state.is(Blocks.LAVA) || state.is(Blocks.FIRE)) {
-                    return Double.MAX_VALUE;
-                }
-
-                boolean hitSolid = !state.getCollisionShape(client.level, bpos).isEmpty();
-                if (hitSolid) {
-                    // Never accept a pearl that hits a block within the first 3.5 blocks of the player
-                    if (tick <= 3 || sample.distanceTo(startPos) < 3.5) {
-                        return Double.MAX_VALUE;
+                if (!isPassableForPearl(level, sampleBlock)) {
+                    // Reject immediately if it hits a block/ground near the player (< 3.8 blocks away)
+                    if (tick < 3 || sample.distanceToSqr(player.position()) < 14.5) {
+                        return -1.0;
                     }
 
-                    // Impact point is just before the solid block (`pos`)
-                    double horizErr = Math.hypot(pos.x - goalPos.x, pos.z - goalPos.z);
-                    double vertErr = Math.abs(pos.y - goalPos.y);
-
-                    if (horizErr <= 2.3 && vertErr <= 2.5 && isSafeLandingSpot(client, BlockPos.containing(pos))) {
-                        return horizErr + (vertErr * 0.6) + (tick * 0.02);
+                    double distSqToTarget = lastSafePos.distanceToSqr(targetCenter);
+                    double yDiff = Math.abs(lastSafePos.y - targetCenter.y);
+                    BlockPos landingBlock = BlockPos.containing(lastSafePos.x, lastSafePos.y, lastSafePos.z);
+                    if (distSqToTarget <= 7.5 && yDiff <= 2.5 && isSafePearlLanding(level, landingBlock)) {
+                        return distSqToTarget;
                     }
-                    return Double.MAX_VALUE;
+                    return -1.0;
                 }
 
-                // Also succeed if the pearl passes directly through the goal spot in open air above the target
-                double distToGoal = sample.distanceTo(goalPos);
-                if (tick >= 3 && distToGoal <= 1.15 && isSafeLandingSpot(client, BlockPos.containing(sample))) {
-                    return distToGoal + (tick * 0.02);
+                double distSqToTargetBody = sample.distanceToSqr(targetCenter.add(0, 0.6, 0));
+                if (tick >= 2 && distSqToTargetBody <= 1.6 && isSafePearlLanding(level, sampleBlock)) {
+                    return distSqToTargetBody;
                 }
+
+                lastSafePos = sample;
             }
 
-            pos = nextPos;
-            vel = vel.scale(0.99).subtract(0, 0.03, 0);
+            pos = pos.add(vx, vy, vz);
+            vx *= 0.99;
+            vy = vy * 0.99 - 0.03;
+            vz *= 0.99;
         }
 
-        return Double.MAX_VALUE;
+        return -1.0;
     }
 
-    private static boolean isSafeLandingSpot(Minecraft client, BlockPos landingPos) {
-        if (client.level == null) return false;
-        BlockState feet = client.level.getBlockState(landingPos);
-        BlockState head = client.level.getBlockState(landingPos.above());
-        BlockState below = client.level.getBlockState(landingPos.below());
+    private static boolean isPassableForPearl(Level level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        return state.isAir() || state.canBeReplaced();
+    }
 
-        if (feet.is(Blocks.LAVA) || head.is(Blocks.LAVA) || below.is(Blocks.LAVA)) {
-            return false;
+    private static boolean isSafePearlLanding(Level level, BlockPos feetPos) {
+        BlockState feet = level.getBlockState(feetPos);
+        BlockState head = level.getBlockState(feetPos.above());
+        if (feet.is(Blocks.LAVA) || head.is(Blocks.LAVA)) return false;
+        return (feet.isAir() || feet.canBeReplaced()) && (head.isAir() || head.canBeReplaced());
+    }
+
+    private static void moveAroundObstacleToward(Minecraft client, Player player, Level level, LivingEntity target) {
+        if (--strafeTimer <= 0) {
+            strafeTimer = 14;
+            float[] rots = getRotationsTo(player, target.position());
+            double leftRad = Math.toRadians(rots[0] - 45.0F);
+            double rightRad = Math.toRadians(rots[0] + 45.0F);
+            BlockPos leftCheck = BlockPos.containing(
+                player.getX() - Math.sin(leftRad) * 2.0,
+                player.getY() + 1.0,
+                player.getZ() + Math.cos(leftRad) * 2.0
+            );
+            BlockPos rightCheck = BlockPos.containing(
+                player.getX() - Math.sin(rightRad) * 2.0,
+                player.getY() + 1.0,
+                player.getZ() + Math.cos(rightRad) * 2.0
+            );
+            if (isPassableForPearl(level, leftCheck) && !isPassableForPearl(level, rightCheck)) {
+                strafeDir = 1;
+            } else if (isPassableForPearl(level, rightCheck) && !isPassableForPearl(level, leftCheck)) {
+                strafeDir = -1;
+            } else {
+                strafeDir = -strafeDir;
+            }
         }
-        return head.getCollisionShape(client.level, landingPos.above()).isEmpty();
+        applyDirectionalMovement(client, player, target.position(), 1.0, strafeDir * 0.85);
     }
 
-    // =========================================================================
-    // SILENT ITEM USE (Packet-only rotation: restores camera on exact same tick)
-    // =========================================================================
-    private static void useItemAtTargetSilent(Minecraft client, LocalPlayer player, InteractionHand hand, Vec3 targetPos) {
-        Vec3 eyes = player.getEyePosition();
-        double dx = targetPos.x - eyes.x;
-        double dy = targetPos.y - eyes.y;
-        double dz = targetPos.z - eyes.z;
-        double horiz = Math.sqrt(dx * dx + dz * dz);
-
-        float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float targetPitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
-
-        useItemWithCustomRotationSilent(client, player, hand, targetYaw, targetPitch);
+    // =========================================================
+    // SILENT PACKET ROTATION HELPERS (Screen Never Moves)
+    // =========================================================
+    private static void useItemAtTargetSilent(Minecraft client, Player player, Vec3 targetVec) {
+        float[] rots = getRotationsTo(player, targetVec);
+        useItemWithCustomRotationSilent(client, player, rots[0], rots[1]);
     }
 
-    private static void useItemWithCustomRotationSilent(Minecraft client, LocalPlayer player, InteractionHand hand, float yaw, float pitch) {
+    private static void useItemWithCustomRotationSilent(Minecraft client, Player player, float targetYaw, float targetPitch) {
+        if (client.gameMode == null) return;
+
         float savedYaw = player.getYRot();
         float savedPitch = player.getXRot();
 
-        rotateCharacterOnly(player, yaw, pitch);
+        player.setYRot(targetYaw);
+        player.setXRot(targetPitch);
+        player.yHeadRot = targetYaw;
+        player.yBodyRot = targetYaw;
 
-        // Temporarily set rotation for the outgoing useItem packet, then immediately restore
-        player.setYRot(yaw);
-        player.setXRot(pitch);
-        if (player.connection != null) {
-            player.connection.send(new ServerboundMovePlayerPacket.Rot(yaw, pitch, player.onGround(), player.horizontalCollision));
-        }
+        client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+        player.swing(InteractionHand.MAIN_HAND);
 
-        client.gameMode.useItem(player, hand);
-        player.swing(hand);
-
-        // Restore camera angles on the exact same tick so the user's screen never moves
+        // Immediately restore camera yaw/pitch on the same tick so the screen does not move
         player.setYRot(savedYaw);
         player.setXRot(savedPitch);
     }
 
-    // =========================================================================
-    // SAFE ANCHOR + PROTECTIVE OBSIDIAN LOGIC
-    // =========================================================================
-    private static boolean trySafeAnchorWithObsidian(Minecraft client, LocalPlayer player, LivingEntity target) {
-        BlockPos existingAnchor = findNearbyAnchor(client, target);
+    private static float[] getRotationsTo(Player player, Vec3 targetVec) {
+        Vec3 eye = player.getEyePosition();
+        double dx = targetVec.x - eye.x;
+        double dy = targetVec.y - eye.y;
+        double dz = targetVec.z - eye.z;
+        double dist = Math.sqrt(dx * dx + dz * dz);
 
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, dist)));
+        if (pitch > 90.0F) pitch = 90.0F;
+        if (pitch < -90.0F) pitch = -90.0F;
+        return new float[]{wrapDegrees(yaw), pitch};
+    }
+
+    private static void faceCharacterOnly(Player player, Vec3 targetVec) {
+        float[] rots = getRotationsTo(player, targetVec);
+        player.yBodyRot = rots[0];
+        player.yHeadRot = rots[0];
+    }
+
+    // =========================================================
+    // SMART CRYSTAL & ANCHOR HELPERS
+    // =========================================================
+    private static boolean trySafeAnchorWithObsidian(Minecraft client, Player player, Level level, LivingEntity target) {
+        int anchorSlot = findHotbarItem(player, Items.RESPAWN_ANCHOR);
+        int glowstoneSlot = findHotbarItem(player, Items.GLOWSTONE);
+        if (anchorSlot == -1 || glowstoneSlot == -1) return false;
+
+        BlockPos existingAnchor = findNearbyBlock(level, target.blockPosition(), 2, Blocks.RESPAWN_ANCHOR);
         if (existingAnchor != null) {
-            if (!hasObsidianShieldBetween(client, player, existingAnchor) && hasHotbarItem(player, Items.OBSIDIAN)) {
-                BlockPos shieldPos = findSafetyObsidianSpot(client, player, existingAnchor);
-                if (shieldPos != null && selectHotbarItem(player, Items.OBSIDIAN)) {
-                    placeBlockAt(client, player, shieldPos);
-                    return true;
+            if (!hasObsidianShieldBetween(level, player.blockPosition(), existingAnchor)) {
+                int obbySlot = findHotbarItem(player, Items.OBSIDIAN);
+                if (obbySlot != -1) {
+                    BlockPos shieldPos = findSafetyObsidianSpot(level, player, existingAnchor);
+                    if (shieldPos != null) {
+                        placeBlockAt(client, player, obbySlot, shieldPos);
+                        return true;
+                    }
                 }
             }
 
-            BlockState state = client.level.getBlockState(existingAnchor);
+            BlockState state = level.getBlockState(existingAnchor);
             int charges = state.getValue(RespawnAnchorBlock.CHARGE);
             if (charges == 0) {
-                if (selectHotbarItem(player, Items.GLOWSTONE)) {
-                    interactWithBlock(client, player, existingAnchor, Direction.UP);
-                    return true;
-                }
+                interactWithBlock(client, player, glowstoneSlot, existingAnchor, Direction.UP);
             } else {
-                if (!selectBestMeleeWeapon(player)) {
-                    selectHotbarItem(player, Items.OBSIDIAN);
-                }
-                interactWithBlock(client, player, existingAnchor, Direction.UP);
-                return true;
+                int safeSlot = findNonGlowstoneSlot(player);
+                interactWithBlock(client, player, safeSlot, existingAnchor, Direction.UP);
             }
-        }
-
-        BlockPos placeSpot = findAnchorPlaceSpot(client, player, target);
-        if (placeSpot != null) {
-            if (!hasObsidianShieldBetween(client, player, placeSpot) && hasHotbarItem(player, Items.OBSIDIAN)) {
-                BlockPos shieldPos = findSafetyObsidianSpot(client, player, placeSpot);
-                if (shieldPos != null && selectHotbarItem(player, Items.OBSIDIAN)) {
-                    placeBlockAt(client, player, shieldPos);
-                    return true;
-                }
-            }
-
-            if (selectHotbarItem(player, Items.RESPAWN_ANCHOR)) {
-                placeBlockAt(client, player, placeSpot);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasObsidianShieldBetween(Minecraft client, LocalPlayer player, BlockPos explosionPos) {
-        if (explosionPos.getY() < player.blockPosition().getY()) {
             return true;
         }
-        BlockPos playerFeet = player.blockPosition();
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
-            BlockPos check = playerFeet.relative(dir);
-            if (check.distSqr(explosionPos) < playerFeet.distSqr(explosionPos)) {
-                BlockState state = client.level.getBlockState(check);
-                if (state.is(Blocks.OBSIDIAN) || state.is(Blocks.BEDROCK)) {
-                    return true;
-                }
-            }
+
+        BlockPos placePos = findAnchorPlaceSpot(level, player, target);
+        if (placePos != null) {
+            placeBlockAt(client, player, anchorSlot, placePos);
+            return true;
         }
         return false;
     }
 
-    private static BlockPos findSafetyObsidianSpot(Minecraft client, LocalPlayer player, BlockPos dangerPos) {
+    private static boolean hasObsidianShieldBetween(Level level, BlockPos playerPos, BlockPos blastPos) {
+        BlockPos mid = new BlockPos(
+            (playerPos.getX() + blastPos.getX()) / 2,
+            playerPos.getY(),
+            (playerPos.getZ() + blastPos.getZ()) / 2
+        );
+        BlockState state = level.getBlockState(mid);
+        return state.is(Blocks.OBSIDIAN) || state.is(Blocks.BEDROCK) || state.is(Blocks.CRYING_OBSIDIAN);
+    }
+
+    private static BlockPos findSafetyObsidianSpot(Level level, Player player, BlockPos hazardPos) {
         BlockPos playerFeet = player.blockPosition();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
 
         for (Direction dir : Direction.Plane.HORIZONTAL) {
             BlockPos pos = playerFeet.relative(dir);
-            if (pos.equals(dangerPos)) continue;
-            if (!client.level.getBlockState(pos).canBeReplaced()) continue;
-            if (!client.level.getEntities(null, new AABB(pos)).isEmpty()) continue;
+            if (!level.getBlockState(pos).canBeReplaced()) continue;
+            if (!level.getEntities(null, new AABB(pos)).isEmpty()) continue;
 
-            double d = pos.distSqr(dangerPos);
+            double d = pos.distSqr(hazardPos);
             if (d < bestDist) {
                 bestDist = d;
                 best = pos;
@@ -698,489 +706,361 @@ public class CombatBot {
         return best;
     }
 
-    // =========================================================================
-    // SMART & SAFE CRYSTAL / OBSIDIAN PLACEMENT
-    // =========================================================================
-    private static EndCrystal findSafeCrystalToDetonate(Minecraft client, LocalPlayer player, LivingEntity target) {
-        List<EndCrystal> crystals = client.level.getEntitiesOfClass(
-                EndCrystal.class,
-                player.getBoundingBox().inflate(5.0),
-                c -> c.isAlive() && c.distanceTo(player) <= 4.5 && c.distanceTo(target) <= 5.5
+    private static EndCrystal findSafeCrystalToDetonate(Level level, Player player, LivingEntity target) {
+        List<EndCrystal> crystals = level.getEntitiesOfClass(
+            EndCrystal.class,
+            player.getBoundingBox().inflate(4.5),
+            c -> c.isAlive()
+                && c.distanceToSqr(target) <= 36.0
+                && isCrystalSafeForPlayer(player, c.position())
         );
+        return crystals.stream()
+            .min(Comparator.comparingDouble(c -> c.distanceToSqr(target)))
+            .orElse(null);
+    }
 
-        EndCrystal best = null;
-        double bestScore = -999.0;
+    private static boolean isCrystalSafeForPlayer(Player player, Vec3 crystalPos) {
+        double distSq = player.distanceToSqr(crystalPos);
+        float totalHp = player.getHealth() + player.getAbsorptionAmount();
+        if (totalHp <= 8.0F && distSq < 9.0 && crystalPos.y >= player.getY() - 0.5) {
+            return false;
+        }
+        return distSq >= 2.25 || crystalPos.y <= player.getY() + 0.5;
+    }
 
-        for (EndCrystal crystal : crystals) {
-            double targetDist = crystal.distanceTo(target);
-            double selfDist = crystal.distanceTo(player);
+    private static BlockPos findSmartCrystalBase(Level level, Player player, LivingEntity target) {
+        BlockPos targetFeet = target.blockPosition();
+        BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
 
-            boolean crystalBelowPlayerFeet = crystal.getY() <= player.getY() + 0.2;
-            if (selfDist < 1.8 && !crystalBelowPlayerFeet && player.getHealth() < 12.0F) {
-                continue;
-            }
+        for (int x = -2; x <= 2; x++) {
+            for (int y = -1; y <= 0; y++) {
+                for (int z = -2; z <= 2; z++) {
+                    BlockPos pos = targetFeet.offset(x, y, z);
+                    BlockState state = level.getBlockState(pos);
+                    if (!state.is(Blocks.OBSIDIAN) && !state.is(Blocks.BEDROCK)) continue;
 
-            double score = (6.0 - targetDist) * 2.0 + (selfDist * 0.7);
-            if (score > bestScore) {
-                bestScore = score;
-                best = crystal;
+                    BlockPos crystalSpace = pos.above();
+                    if (!level.getBlockState(crystalSpace).isAir()) continue;
+                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 20.25) continue;
+
+                    Vec3 crystalVec = Vec3.atBottomCenterOf(crystalSpace);
+                    if (!isCrystalSafeForPlayer(player, crystalVec)) continue;
+
+                    AABB box = new AABB(crystalSpace.getX(), crystalSpace.getY(), crystalSpace.getZ(),
+                        crystalSpace.getX() + 1.0, crystalSpace.getY() + 2.0, crystalSpace.getZ() + 1.0);
+                    if (!level.getEntities(null, box).isEmpty()) continue;
+
+                    double enemyDistSq = target.distanceToSqr(crystalVec);
+                    if (enemyDistSq < 1.2 || enemyDistSq > 16.0) continue;
+
+                    double playerDistSq = player.distanceToSqr(crystalVec);
+                    double score = enemyDistSq - (playerDistSq * 0.25);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = pos;
+                    }
+                }
             }
         }
         return best;
     }
 
-    private static BlockPos findSmartCrystalBase(Minecraft client, LocalPlayer player, LivingEntity target) {
+    private static BlockPos findSmartObsidianSpot(Level level, Player player, LivingEntity target) {
         BlockPos targetFeet = target.blockPosition();
-        BlockPos bestPos = null;
-        double bestScore = -999.0;
+        BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
 
-        for (int x = -3; x <= 3; x++) {
-            for (int y = -2; y <= 1; y++) {
-                for (int z = -3; z <= 3; z++) {
-                    BlockPos pos = targetFeet.offset(x, y, z);
-                    BlockState state = client.level.getBlockState(pos);
-                    if (!state.is(Blocks.OBSIDIAN) && !state.is(Blocks.BEDROCK)) continue;
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            for (int step = 1; step <= 2; step++) {
+                BlockPos base = targetFeet.relative(dir, step).below();
+                if (!level.getBlockState(base).canBeReplaced()) continue;
+                if (!level.getBlockState(base.above()).isAir()) continue;
+                if (player.distanceToSqr(Vec3.atCenterOf(base)) > 18.0) continue;
 
-                    if (player.position().distanceTo(Vec3.atCenterOf(pos)) > 4.5) continue;
+                AABB placeBox = new AABB(base);
+                if (!level.getEntities(null, placeBox).isEmpty()) continue;
 
-                    BlockPos crystalSpace = pos.above();
-                    if (!client.level.getBlockState(crystalSpace).isAir()) continue;
-                    if (!client.level.getEntities(null, new AABB(crystalSpace)).isEmpty()) continue;
+                Vec3 crystalVec = Vec3.atBottomCenterOf(base.above());
+                if (!isCrystalSafeForPlayer(player, crystalVec)) continue;
 
-                    double distToTarget = Math.sqrt(target.distanceToSqr(Vec3.atCenterOf(crystalSpace)));
-                    double distToSelf = Math.sqrt(player.distanceToSqr(Vec3.atCenterOf(crystalSpace)));
+                double enemyDist = target.distanceToSqr(crystalVec);
+                double playerDist = player.distanceToSqr(crystalVec);
+                if (playerDist < enemyDist) continue;
 
-                    if (distToTarget > 4.5 || distToTarget < 1.1) continue;
-                    if (distToSelf < 1.7 && crystalSpace.getY() > player.blockPosition().getY()) continue;
-
-                    double score = (5.0 - distToTarget) * 2.0 + (distToSelf * 0.5);
-                    if (pos.getY() == targetFeet.getY() - 1) {
-                        score += 2.5;
-                    }
-
-                    if (score > bestScore) {
-                        bestScore = score;
-                        bestPos = pos;
-                    }
+                if (enemyDist < bestScore) {
+                    bestScore = enemyDist;
+                    best = base;
                 }
             }
         }
-        return bestPos;
+        return best;
     }
 
-    private static BlockPos findSmartObsidianSpot(Minecraft client, LocalPlayer player, LivingEntity target) {
-        BlockPos targetFeet = target.blockPosition();
-        BlockPos bestPos = null;
-        double bestScore = -999.0;
-
-        for (int x = -2; x <= 2; x++) {
-            for (int z = -2; z <= 2; z++) {
-                if (x == 0 && z == 0) continue;
-
-                BlockPos pos = targetFeet.offset(x, -1, z);
-                if (player.position().distanceTo(Vec3.atCenterOf(pos)) > 4.2) continue;
-
-                if (!client.level.getBlockState(pos).canBeReplaced()) continue;
-                if (!client.level.getBlockState(pos.above()).isAir()) continue;
-
-                AABB placeBox = new AABB(pos);
-                if (!client.level.getEntities(null, placeBox).isEmpty()) continue;
-                if (!client.level.getEntities(null, new AABB(pos.above())).isEmpty()) continue;
-
-                double distToTarget = Math.sqrt(target.distanceToSqr(Vec3.atCenterOf(pos.above())));
-                double distToSelf = Math.sqrt(player.distanceToSqr(Vec3.atCenterOf(pos.above())));
-
-                if (distToTarget > 3.6 || distToTarget < 1.2) continue;
-                if (distToSelf < 1.9) continue;
-
-                double score = (4.5 - distToTarget) * 2.0 + (distToSelf * 0.5);
-                if (score > bestScore) {
-                    bestScore = score;
-                    bestPos = pos;
-                }
-            }
-        }
-        return bestPos;
-    }
-
-    // =========================================================================
-    // SINGLE WEB & ANCHOR HELPERS
-    // =========================================================================
-    private static boolean isTargetInWeb(Minecraft client, LivingEntity target) {
-        BlockPos feet = target.blockPosition();
-        return client.level.getBlockState(feet).is(Blocks.COBWEB)
-                || client.level.getBlockState(feet.above()).is(Blocks.COBWEB);
-    }
-
-    private static boolean placeSingleWebAtEnemy(Minecraft client, LocalPlayer player, LivingEntity target) {
-        if (!selectHotbarItem(player, Items.COBWEB)) return false;
-        BlockPos feet = target.blockPosition();
-        if (client.level.getBlockState(feet).canBeReplaced()) {
-            placeBlockAt(client, player, feet);
-            return true;
-        }
-        return false;
-    }
-
-    private static BlockPos findNearbyAnchor(Minecraft client, LivingEntity target) {
-        BlockPos center = target.blockPosition();
-        for (int x = -2; x <= 2; x++) {
-            for (int y = -1; y <= 2; y++) {
-                for (int z = -2; z <= 2; z++) {
-                    BlockPos pos = center.offset(x, y, z);
-                    if (client.level.getBlockState(pos).is(Blocks.RESPAWN_ANCHOR)) {
-                        return pos;
-                    }
-                }
-            }
-        }
-        return null;
-    }
-
-    private static BlockPos findAnchorPlaceSpot(Minecraft client, LocalPlayer player, LivingEntity target) {
-        BlockPos targetFeet = target.blockPosition();
-        BlockPos[] candidates = new BlockPos[]{
-                targetFeet.above(2),
-                targetFeet.north(),
-                targetFeet.south(),
-                targetFeet.east(),
-                targetFeet.west()
-        };
-
-        for (BlockPos pos : candidates) {
-            if (player.position().distanceTo(Vec3.atCenterOf(pos)) > 4.2) continue;
-            if (!client.level.getBlockState(pos).canBeReplaced()) continue;
-            if (!client.level.getEntities(null, new AABB(pos)).isEmpty()) continue;
-            return pos;
-        }
-        return null;
-    }
-
-    // =========================================================================
-    // ELYTRA / CHESTPLATE AUTO-SWAP (Hotbar + Full Inventory)
-    // =========================================================================
-    private static boolean isEquippingElytra(LocalPlayer player) {
-        ItemStack chest = player.inventoryMenu.getSlot(6).getItem();
-        return chest.is(Items.ELYTRA);
-    }
-
-    private static void swapChestArmor(Minecraft client, LocalPlayer player, boolean equipElytra) {
-        if (armorSwapCooldown > 0 || client.gameMode == null) return;
-
-        ItemStack currentChest = player.inventoryMenu.getSlot(6).getItem();
-        boolean wearingElytra = currentChest.is(Items.ELYTRA);
-        if (equipElytra == wearingElytra) return;
-
-        int targetSlot = equipElytra ? findInventorySlot(player, Items.ELYTRA) : findBestChestplateSlot(player);
-        if (targetSlot == -1) return;
-
-        int syncId = player.inventoryMenu.containerId;
-        if (targetSlot < 9) {
-            // Hotbar swap directly with armor slot 6
-            client.gameMode.handleInventoryMouseClick(syncId, 6, targetSlot, ClickType.SWAP, player);
-        } else {
-            // Main inventory slot (9..35) -> Pickup, click armor slot 6, put back
-            client.gameMode.handleInventoryMouseClick(syncId, targetSlot, 0, ClickType.PICKUP, player);
-            client.gameMode.handleInventoryMouseClick(syncId, 6, 0, ClickType.PICKUP, player);
-            client.gameMode.handleInventoryMouseClick(syncId, targetSlot, 0, ClickType.PICKUP, player);
-        }
-        armorSwapCooldown = 6;
-    }
-
-    private static int findBestChestplateSlot(LocalPlayer player) {
-        Item[] chests = new Item[]{
-                Items.NETHERITE_CHESTPLATE,
-                Items.DIAMOND_CHESTPLATE,
-                Items.IRON_CHESTPLATE,
-                Items.GOLDEN_CHESTPLATE,
-                Items.CHAINMAIL_CHESTPLATE,
-                Items.LEATHER_CHESTPLATE
-        };
-        for (Item item : chests) {
-            int slot = findInventorySlot(player, item);
-            if (slot != -1) return slot;
-        }
-        return -1;
-    }
-
-    // =========================================================================
-    // MOVEMENT (Dodge, Aggressive Push, Mid-Air Dive Steering, & Retreat)
-    // =========================================================================
-    private static void moveAndDodge(Minecraft client, LocalPlayer player, LivingEntity target, double stopDistance) {
-        strafeTimer++;
-        if (strafeTimer > 14 || player.horizontalCollision) {
-            strafeDir = -strafeDir;
-            strafeTimer = 0;
-        }
-
-        double dx = target.getX() - player.getX();
-        double dz = target.getZ() - player.getZ();
-        double dist = Math.sqrt(dx * dx + dz * dz);
-
-        double forwardIntent = dist > stopDistance ? 1.0 : (dist < stopDistance - 0.7 ? -0.5 : 0.0);
-        double strafeIntent = dist <= 4.8 ? strafeDir * 0.85 : 0.0;
-
-        applyCameraRelativeMovement(client, player, dx, dz, forwardIntent, strafeIntent);
-    }
-
-    private static void moveAggressiveToward(Minecraft client, LocalPlayer player, LivingEntity target, double stopDistance) {
-        strafeTimer++;
-        if (strafeTimer > 16 || player.horizontalCollision) {
-            strafeDir = -strafeDir;
-            strafeTimer = 0;
-        }
-
-        double dx = target.getX() - player.getX();
-        double dz = target.getZ() - player.getZ();
-        double dist = Math.sqrt(dx * dx + dz * dz);
-
-        double forwardIntent = dist > stopDistance ? 1.0 : 0.35;
-        double strafeIntent = dist <= 3.5 ? strafeDir * 0.45 : 0.0;
-
-        applyCameraRelativeMovement(client, player, dx, dz, forwardIntent, strafeIntent);
-    }
-
-    private static void moveDirectlyToTargetInAir(Minecraft client, LocalPlayer player, LivingEntity target) {
-        double dx = target.getX() - player.getX();
-        double dz = target.getZ() - player.getZ();
-        applyCameraRelativeMovement(client, player, dx, dz, 1.0, 0.0);
-    }
-
-    private static void moveAwayFromTarget(Minecraft client, LocalPlayer player, LivingEntity target) {
-        double dx = player.getX() - target.getX();
-        double dz = player.getZ() - target.getZ();
-        applyCameraRelativeMovement(client, player, dx, dz, 1.0, 0.0);
-
-        if (player.onGround() && player.horizontalCollision) {
-            client.options.keyJump.setDown(true);
-        } else {
-            client.options.keyJump.setDown(false);
-        }
-    }
-
-    private static void applyCameraRelativeMovement(
-            Minecraft client,
-            LocalPlayer player,
-            double targetDx,
-            double targetDz,
-            double forwardIntent,
-            double strafeIntent
-    ) {
-        double targetYaw = Math.toDegrees(Math.atan2(targetDz, targetDx)) - 90.0;
-        double diffRad = Math.toRadians(wrapDegrees(targetYaw - player.getYRot()));
-
-        double forward = Math.cos(diffRad) * forwardIntent - Math.sin(diffRad) * strafeIntent;
-        double left = -Math.sin(diffRad) * forwardIntent - Math.cos(diffRad) * strafeIntent;
-
-        client.options.keyUp.setDown(forward > 0.25);
-        client.options.keyDown.setDown(forward < -0.25);
-        client.options.keyLeft.setDown(left > 0.25);
-        client.options.keyRight.setDown(left < -0.25);
-        client.options.keySprint.setDown(forward > 0.25);
-    }
-
-    private static void releaseMovement(Minecraft client) {
-        client.options.keyUp.setDown(false);
-        client.options.keyDown.setDown(false);
-        client.options.keyLeft.setDown(false);
-        client.options.keyRight.setDown(false);
-        client.options.keyJump.setDown(false);
-        client.options.keySprint.setDown(false);
-    }
-
-    // =========================================================================
-    // CHARACTER-ONLY ROTATION (Never moves user's screen)
-    // =========================================================================
-    private static void rotateCharacterOnly(LocalPlayer player, Vec3 targetPos) {
-        Vec3 eyes = player.getEyePosition();
-        double dx = targetPos.x - eyes.x;
-        double dy = targetPos.y - eyes.y;
-        double dz = targetPos.z - eyes.z;
-        double horiz = Math.sqrt(dx * dx + dz * dz);
-
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
-        rotateCharacterOnly(player, yaw, pitch);
-    }
-
-    private static void rotateCharacterOnly(LocalPlayer player, float yaw, float pitch) {
-        player.yBodyRot = yaw;
-        player.yHeadRot = yaw;
-    }
-
-    private static float wrapDegrees(double degrees) {
-        double d = degrees % 360.0;
-        if (d >= 180.0) d -= 360.0;
-        if (d < -180.0) d += 360.0;
-        return (float) d;
-    }
-
-    // =========================================================================
-    // TARGETING & INVENTORY HELPERS
-    // =========================================================================
-    private static LivingEntity findTarget(Minecraft client, LocalPlayer player) {
-        double range = CombatMode.isMaceMode() ? 22.0 : 12.0;
-        AABB box = player.getBoundingBox().inflate(range);
-
-        List<LivingEntity> entities = client.level.getEntitiesOfClass(
-                LivingEntity.class,
-                box,
-                e -> isValidTarget(player, e)
-        );
-
-        if (entities.isEmpty()) return null;
-        entities.sort(Comparator.comparingDouble(player::distanceToSqr));
-        return entities.get(0);
-    }
-
-    private static boolean isValidTarget(LocalPlayer player, Entity entity) {
-        if (entity == player || !entity.isAlive() || entity.isSpectator()) return false;
-
-        if (CombatMode.isMaceMode()) {
-            if (entity instanceof Player p) {
-                return TargetSettings.macePlayersOnly && !p.isCreative();
-            }
-            if (entity instanceof Monster) {
-                return TargetSettings.maceMobsOnly;
-            }
-            return false;
-        }
-
-        if (entity instanceof Player p) {
-            return TargetSettings.players && !p.isCreative();
-        }
-        if (entity instanceof Monster) {
-            return TargetSettings.mobs;
-        }
-        return false;
-    }
-
-    private static boolean isEntityInHole(Minecraft client, LivingEntity entity) {
+    private static boolean isEntityInHole(Level level, LivingEntity entity) {
         BlockPos feet = entity.blockPosition();
         int solidSides = 0;
         for (Direction dir : Direction.Plane.HORIZONTAL) {
-            BlockState state = client.level.getBlockState(feet.relative(dir));
-            if (state.is(Blocks.OBSIDIAN) || state.is(Blocks.BEDROCK) || state.isCollisionShapeFullBlock(client.level, feet.relative(dir))) {
+            BlockState state = level.getBlockState(feet.relative(dir));
+            if (!state.canBeReplaced()) {
                 solidSides++;
             }
         }
         return solidSides >= 3;
     }
 
-    private static boolean isSameBlockPos(BlockPos a, BlockPos b) {
-        return a.getX() == b.getX() && a.getY() == b.getY() && a.getZ() == b.getZ();
+    // =========================================================
+    // TARGETING & INVENTORY HELPERS
+    // =========================================================
+    private static LivingEntity findTarget(Player player, Level level) {
+        List<Entity> candidates = level.getEntities(player, player.getBoundingBox().inflate(48.0), e -> {
+            if (!(e instanceof LivingEntity living) || !living.isAlive() || e == player) return false;
+
+            if (CombatMode.CURRENT == CombatMode.Mode.MACE) {
+                if (e instanceof Player p) return TargetSettings.macePlayersOnly && !p.isCreative() && !p.isSpectator();
+                if (e instanceof Mob) return TargetSettings.maceMobsOnly;
+                return false;
+            }
+
+            if (e instanceof Player p) return TargetSettings.players && !p.isCreative() && !p.isSpectator();
+            if (e instanceof Mob) return TargetSettings.mobs;
+            return false;
+        });
+
+        return candidates.stream()
+            .map(e -> (LivingEntity) e)
+            .min(Comparator.comparingDouble(player::distanceToSqr))
+            .orElse(null);
     }
 
-    private static double horizontalDistance(Entity a, Entity b) {
-        double dx = a.getX() - b.getX();
-        double dz = a.getZ() - b.getZ();
-        return Math.sqrt(dx * dx + dz * dz);
-    }
-
-    private static boolean hasGapple(LocalPlayer player) {
-        return hasHotbarItem(player, Items.ENCHANTED_GOLDEN_APPLE) || hasHotbarItem(player, Items.GOLDEN_APPLE);
-    }
-
-    private static void eatGapple(Minecraft client, LocalPlayer player) {
-        if (!selectHotbarItem(player, Items.ENCHANTED_GOLDEN_APPLE)) {
-            selectHotbarItem(player, Items.GOLDEN_APPLE);
+    private static int findHotbarItem(Player player, Item item) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(item)) return i;
         }
-        client.options.keyUse.setDown(true);
+        return -1;
     }
 
-    private static void stopUsingIfNeeded(Minecraft client) {
+    private static int findInventorySlot(Player player, Item item) {
+        for (int i = 0; i < 36; i++) {
+            if (player.getInventory().getItem(i).is(item)) return i;
+        }
+        return -1;
+    }
+
+    private static int findNonGlowstoneSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            if (!player.getInventory().getItem(i).is(Items.GLOWSTONE)) return i;
+        }
+        return 0;
+    }
+
+    private static int findSpearOrTridentSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (stack.is(Items.TRIDENT)) return i;
+            String id = stack.getItem().toString().toLowerCase();
+            if (id.contains("spear")) return i;
+        }
+        return -1;
+    }
+
+    private static boolean isWearingElytra(Player player) {
+        return player.inventoryMenu.getSlot(6).getItem().is(Items.ELYTRA);
+    }
+
+    private static void swapChestArmor(Minecraft client, Player player, boolean equipElytra) {
+        if (client.gameMode == null) return;
+        int bestSlot = -1;
+
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (equipElytra && stack.is(Items.ELYTRA)) {
+                bestSlot = i;
+                break;
+            } else if (!equipElytra && isChestplate(stack)) {
+                bestSlot = i;
+                break;
+            }
+        }
+
+        if (bestSlot == -1) return;
+
+        if (bestSlot < 9) {
+            client.gameMode.handleInventoryMouseClick(
+                player.inventoryMenu.containerId,
+                6,
+                bestSlot,
+                ClickType.SWAP,
+                player
+            );
+        } else {
+            client.gameMode.handleInventoryMouseClick(player.inventoryMenu.containerId, bestSlot, 0, ClickType.PICKUP, player);
+            client.gameMode.handleInventoryMouseClick(player.inventoryMenu.containerId, 6, 0, ClickType.PICKUP, player);
+            client.gameMode.handleInventoryMouseClick(player.inventoryMenu.containerId, bestSlot, 0, ClickType.PICKUP, player);
+        }
+    }
+
+    private static boolean isChestplate(ItemStack stack) {
+        return stack.is(Items.NETHERITE_CHESTPLATE)
+            || stack.is(Items.DIAMOND_CHESTPLATE)
+            || stack.is(Items.IRON_CHESTPLATE)
+            || stack.is(Items.GOLDEN_CHESTPLATE)
+            || stack.is(Items.CHAINMAIL_CHESTPLATE)
+            || stack.is(Items.LEATHER_CHESTPLATE);
+    }
+
+    private static void equipBestSword(Player player) {
+        Item[] swords = {
+            Items.NETHERITE_SWORD,
+            Items.DIAMOND_SWORD,
+            Items.IRON_SWORD,
+            Items.STONE_SWORD,
+            Items.WOODEN_SWORD
+        };
+        for (Item sword : swords) {
+            int slot = findHotbarItem(player, sword);
+            if (slot != -1) {
+                selectSlot(player, slot);
+                return;
+            }
+        }
+    }
+
+    private static void selectSlot(Player player, int slot) {
+        if (slot < 0 || slot > 8) return;
+        player.getInventory().setSelectedSlot(slot);
+    }
+
+    private static boolean isTargetInWeb(Level level, LivingEntity target) {
+        BlockPos feet = target.blockPosition();
+        return level.getBlockState(feet).is(Blocks.COBWEB)
+            || level.getBlockState(feet.above()).is(Blocks.COBWEB);
+    }
+
+    private static BlockPos findNearbyBlock(Level level, BlockPos center, int radius, net.minecraft.world.level.block.Block block) {
+        for (int x = -radius; x <= radius; x++) {
+            for (int y = -1; y <= 2; y++) {
+                for (int z = -radius; z <= radius; z++) {
+                    BlockPos pos = center.offset(x, y, z);
+                    if (level.getBlockState(pos).is(block)) return pos;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static BlockPos findAnchorPlaceSpot(Level level, Player player, LivingEntity target) {
+        BlockPos targetPos = target.blockPosition();
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            BlockPos pos = targetPos.relative(dir);
+            if (level.getBlockState(pos).canBeReplaced() && player.distanceToSqr(Vec3.atCenterOf(pos)) <= 18.0) {
+                if (level.getEntities(null, new AABB(pos)).isEmpty()) {
+                    return pos;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void placeCrystalOnBase(Minecraft client, Player player, int crystalSlot, BlockPos basePos) {
+        if (client.gameMode == null) return;
+        selectSlot(player, crystalSlot);
+        Vec3 hitVec = Vec3.atCenterOf(basePos).add(0, 0.5, 0);
+        faceCharacterOnly(player, hitVec);
+        BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, basePos, false);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        player.swing(InteractionHand.MAIN_HAND);
+    }
+
+    private static void placeBlockAt(Minecraft client, Player player, int slot, BlockPos pos) {
+        interactWithBlock(client, player, slot, pos, Direction.UP);
+    }
+
+    private static void interactWithBlock(Minecraft client, Player player, int slot, BlockPos pos, Direction face) {
+        if (client.gameMode == null) return;
+        selectSlot(player, slot);
+        Vec3 hitVec = Vec3.atCenterOf(pos);
+        faceCharacterOnly(player, hitVec);
+        BlockHitResult hit = new BlockHitResult(hitVec, face, pos, false);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        player.swing(InteractionHand.MAIN_HAND);
+    }
+
+    private static void attackEntity(Minecraft client, Player player, Entity target) {
+        if (client.gameMode == null) return;
+        faceCharacterOnly(player, target.getBoundingBox().getCenter());
+        client.gameMode.attack(player, target);
+        player.swing(InteractionHand.MAIN_HAND);
+    }
+
+    // =========================================================
+    // MOVEMENT HELPERS (Screen Never Rotates)
+    // =========================================================
+    private static void moveAggressiveToward(Minecraft client, Player player, LivingEntity target, double stopDistance) {
+        if (--strafeTimer <= 0) {
+            strafeTimer = 10 + (int) (Math.random() * 10);
+            strafeDir = -strafeDir;
+        }
+        double dist = player.distanceTo(target);
+        double forwardIntent = dist > stopDistance ? 1.0 : 0.35;
+        double strafeIntent = dist < 4.5 ? strafeDir * 0.65 : 0.0;
+        applyDirectionalMovement(client, player, target.position(), forwardIntent, strafeIntent);
+    }
+
+    private static void moveAndDodge(Minecraft client, Player player, LivingEntity target, double stopDistance) {
+        if (--strafeTimer <= 0) {
+            strafeTimer = 12 + (int) (Math.random() * 10);
+            strafeDir = -strafeDir;
+        }
+        double dist = player.distanceTo(target);
+        double forwardIntent = dist > stopDistance ? 1.0 : (dist < stopDistance - 0.7 ? -0.5 : 0.0);
+        double strafeIntent = dist < 6.0 ? strafeDir * 0.8 : 0.0;
+        applyDirectionalMovement(client, player, target.position(), forwardIntent, strafeIntent);
+    }
+
+    private static void moveAwayFromTarget(Minecraft client, Player player, LivingEntity target) {
+        applyDirectionalMovement(client, player, target.position(), -1.0, 0.0);
+    }
+
+    private static void applyDirectionalMovement(Minecraft client, Player player, Vec3 targetPos, double forwardToTarget, double strafeAroundTarget) {
+        faceCharacterOnly(player, targetPos);
+
+        double dx = targetPos.x - player.getX();
+        double dz = targetPos.z - player.getZ();
+        double targetYaw = Math.toDegrees(Math.atan2(dz, dx)) - 90.0;
+        double diffRad = Math.toRadians(wrapDegrees(targetYaw - player.getYRot()));
+
+        double forwardKey = forwardToTarget * Math.cos(diffRad) - strafeAroundTarget * Math.sin(diffRad);
+        double leftKey = -forwardToTarget * Math.sin(diffRad) - strafeAroundTarget * Math.cos(diffRad);
+
+        client.options.keyUp.setDown(forwardKey > 0.25);
+        client.options.keyDown.setDown(forwardKey < -0.25);
+        client.options.keyLeft.setDown(leftKey > 0.25);
+        client.options.keyRight.setDown(leftKey < -0.25);
+        player.setSprinting(forwardKey > 0.25);
+    }
+
+    private static double wrapDegrees(double degrees) {
+        double d = degrees % 360.0;
+        if (d >= 180.0) d -= 360.0;
+        if (d < -180.0) d += 360.0;
+        return d;
+    }
+
+    private static float wrapDegrees(float degrees) {
+        return (float) wrapDegrees((double) degrees);
+    }
+
+    private static void stopMovement(Minecraft client) {
+        if (client.options == null) return;
+        client.options.keyUp.setDown(false);
+        client.options.keyDown.setDown(false);
+        client.options.keyLeft.setDown(false);
+        client.options.keyRight.setDown(false);
+        client.options.keyJump.setDown(false);
         if (isEatingGap) {
             client.options.keyUse.setDown(false);
             isEatingGap = false;
         }
     }
-
-    private static boolean selectSpearOrTrident(LocalPlayer player) {
-        if (selectHotbarItem(player, Items.TRIDENT)) return true;
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (!stack.isEmpty() && stack.getItem().toString().toLowerCase().contains("spear")) {
-                setSelectedHotbarSlotSafe(player, i);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean selectBestMeleeWeapon(LocalPlayer player) {
-        Item[] weapons = new Item[]{
-                Items.NETHERITE_SWORD,
-                Items.DIAMOND_SWORD,
-                Items.IRON_SWORD,
-                Items.STONE_SWORD,
-                Items.WOODEN_SWORD,
-                Items.MACE,
-                Items.NETHERITE_AXE,
-                Items.DIAMOND_AXE
-        };
-        for (Item weapon : weapons) {
-            if (selectHotbarItem(player, weapon)) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasHotbarItem(LocalPlayer player, Item item) {
-        for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getItem(i).is(item)) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasItemAnywhere(LocalPlayer player, Item item) {
-        return findInventorySlot(player, item) != -1;
-    }
-
-    private static boolean selectHotbarItem(LocalPlayer player, Item item) {
-        for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getItem(i).is(item)) {
-                setSelectedHotbarSlotSafe(player, i);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void setSelectedHotbarSlotSafe(LocalPlayer player, int slot) {
-        if (slot >= 0 && slot < 9) {
-            player.getInventory().setSelectedSlot(slot);
-        }
-    }
-
-    private static int findInventorySlot(LocalPlayer player, Item item) {
-        for (int i = 0; i < 36; i++) {
-            if (player.getInventory().getItem(i).is(item)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static void placeOnBlockTop(Minecraft client, LocalPlayer player, BlockPos pos) {
-        Vec3 hitVec = Vec3.atCenterOf(pos).add(0, 0.5, 0);
-        rotateCharacterOnly(player, hitVec);
-        BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, pos, false);
-        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
-        player.swing(InteractionHand.MAIN_HAND);
-    }
-
-    private static void placeBlockAt(Minecraft client, LocalPlayer player, BlockPos pos) {
-        Vec3 hitVec = Vec3.atCenterOf(pos);
-        rotateCharacterOnly(player, hitVec);
-        BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, pos, false);
-        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
-        player.swing(InteractionHand.MAIN_HAND);
-    }
-
-    private static void interactWithBlock(Minecraft client, LocalPlayer player, BlockPos pos, Direction dir) {
-        Vec3 hitVec = Vec3.atCenterOf(pos);
-        rotateCharacterOnly(player, hitVec);
-        BlockHitResult hit = new BlockHitResult(hitVec, dir, pos, false);
-        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
-        player.swing(InteractionHand.MAIN_HAND);
-    }
-}
+                            }
