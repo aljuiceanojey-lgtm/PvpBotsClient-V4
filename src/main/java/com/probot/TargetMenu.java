@@ -5,26 +5,31 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 public class TargetMenu extends Screen {
-    private final boolean crystalSettingsMode;
-    private final boolean inSettings;
-
-    public TargetMenu() {
-        this(false, false);
+    private enum Page {
+        MAIN,
+        SWORD_SETTINGS,
+        CRYSTAL_SETTINGS,
+        MACE_SETTINGS
     }
 
-    private TargetMenu(boolean inSettings, boolean crystalSettingsMode) {
-        super(Component.literal(inSettings ? "ProBot Settings" : "ProBot Menu"));
-        this.inSettings = inSettings;
-        this.crystalSettingsMode = crystalSettingsMode;
+    private final Page page;
+
+    public TargetMenu() {
+        this(Page.MAIN);
+    }
+
+    private TargetMenu(Page page) {
+        super(Component.literal(page == Page.MAIN ? "ProBot Menu" : "ProBot Settings"));
+        this.page = page;
     }
 
     @Override
     protected void init() {
         int centerX = this.width / 2;
-        int startY = this.height / 2 - 55;
+        int startY = this.height / 2 - 65;
 
-        if (!inSettings) {
-            // Row 1: Auto CPVP BOT (Sword) + [Settings]
+        if (page == Page.MAIN) {
+            // Row 1: Auto CPVP BOT + [Settings]
             this.addRenderableWidget(Button.builder(
                     cpvpLabel(),
                     button -> {
@@ -35,7 +40,7 @@ public class TargetMenu extends Screen {
 
             this.addRenderableWidget(Button.builder(
                     Component.literal("[Settings]"),
-                    button -> this.minecraft.setScreen(new TargetMenu(true, false))
+                    button -> this.minecraft.setScreen(new TargetMenu(Page.SWORD_SETTINGS))
             ).bounds(centerX + 45, startY, 70, 20).build());
 
             // Row 2: Auto CRYSTAL PVP BOT + [Settings]
@@ -49,16 +54,31 @@ public class TargetMenu extends Screen {
 
             this.addRenderableWidget(Button.builder(
                     Component.literal("[Settings]"),
-                    button -> this.minecraft.setScreen(new TargetMenu(true, true))
+                    button -> this.minecraft.setScreen(new TargetMenu(Page.CRYSTAL_SETTINGS))
             ).bounds(centerX + 45, startY + 26, 70, 20).build());
+
+            // Row 3: Mace Legit + [Settings]
+            this.addRenderableWidget(Button.builder(
+                    maceLabel(),
+                    button -> {
+                        CombatMode.toggleMace();
+                        this.rebuildWidgets();
+                    }
+            ).bounds(centerX - 115, startY + 52, 155, 20).build());
+
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("[Settings]"),
+                    button -> this.minecraft.setScreen(new TargetMenu(Page.MACE_SETTINGS))
+            ).bounds(centerX + 45, startY + 52, 70, 20).build());
 
             // Done Button
             this.addRenderableWidget(Button.builder(
                     Component.literal("Done"),
                     button -> this.onClose()
-            ).bounds(centerX - 115, startY + 60, 230, 20).build());
+            ).bounds(centerX - 115, startY + 86, 230, 20).build());
         } else {
-            int x = centerX - 100;
+            int x = centerX - 110;
+            int nextY = startY - 10;
 
             // Shared Target Settings
             this.addRenderableWidget(Button.builder(
@@ -67,7 +87,8 @@ public class TargetMenu extends Screen {
                         TargetSettings.nearestOnly = !TargetSettings.nearestOnly;
                         button.setMessage(toggleLabel("Target Nearest Only", TargetSettings.nearestOnly));
                     }
-            ).bounds(x, startY - 20, 200, 20).build());
+            ).bounds(x, nextY, 220, 20).build());
+            nextY += 24;
 
             this.addRenderableWidget(Button.builder(
                     toggleLabel("Target Players", TargetSettings.players),
@@ -75,7 +96,8 @@ public class TargetMenu extends Screen {
                         TargetSettings.players = !TargetSettings.players;
                         button.setMessage(toggleLabel("Target Players", TargetSettings.players));
                     }
-            ).bounds(x, startY + 4, 200, 20).build());
+            ).bounds(x, nextY, 220, 20).build());
+            nextY += 24;
 
             this.addRenderableWidget(Button.builder(
                     toggleLabel("Target Mobs", TargetSettings.mobs),
@@ -83,19 +105,18 @@ public class TargetMenu extends Screen {
                         TargetSettings.mobs = !TargetSettings.mobs;
                         button.setMessage(toggleLabel("Target Mobs", TargetSettings.mobs));
                     }
-            ).bounds(x, startY + 28, 200, 20).build());
+            ).bounds(x, nextY, 220, 20).build());
+            nextY += 24;
 
-            int nextY = startY + 52;
-
-            // Extra settings when clicking [Settings] on Auto CRYSTAL PVP BOT
-            if (crystalSettingsMode) {
+            // Crystal PvP Settings
+            if (page == Page.CRYSTAL_SETTINGS) {
                 this.addRenderableWidget(Button.builder(
                         toggleLabel("Auto Pearl", TargetSettings.autoPearl),
                         button -> {
                             TargetSettings.autoPearl = !TargetSettings.autoPearl;
                             button.setMessage(toggleLabel("Auto Pearl", TargetSettings.autoPearl));
                         }
-                ).bounds(x, nextY, 200, 20).build());
+                ).bounds(x, nextY, 220, 20).build());
                 nextY += 24;
 
                 this.addRenderableWidget(Button.builder(
@@ -104,24 +125,36 @@ public class TargetMenu extends Screen {
                             TargetSettings.autoObsidian = !TargetSettings.autoObsidian;
                             button.setMessage(toggleLabel("Auto Obsidian", TargetSettings.autoObsidian));
                         }
-                ).bounds(x, nextY, 200, 20).build());
+                ).bounds(x, nextY, 220, 20).build());
                 nextY += 24;
 
                 this.addRenderableWidget(Button.builder(
-                        toggleLabel("Auto Anchor", TargetSettings.autoAnchor),
+                        toggleLabel("Auto Anchor (Stuck/Close)", TargetSettings.autoAnchor),
                         button -> {
                             TargetSettings.autoAnchor = !TargetSettings.autoAnchor;
-                            button.setMessage(toggleLabel("Auto Anchor", TargetSettings.autoAnchor));
+                            button.setMessage(toggleLabel("Auto Anchor (Stuck/Close)", TargetSettings.autoAnchor));
                         }
-                ).bounds(x, nextY, 200, 20).build());
+                ).bounds(x, nextY, 220, 20).build());
+                nextY += 24;
+            }
+
+            // Mace Legit Settings
+            if (page == Page.MACE_SETTINGS) {
+                this.addRenderableWidget(Button.builder(
+                        maceModeLabel(),
+                        button -> {
+                            TargetSettings.maceMode = TargetSettings.maceMode.next();
+                            button.setMessage(maceModeLabel());
+                        }
+                ).bounds(x, nextY, 220, 20).build());
                 nextY += 24;
             }
 
             // Back Button
             this.addRenderableWidget(Button.builder(
                     Component.literal("Back"),
-                    button -> this.minecraft.setScreen(new TargetMenu(false, false))
-            ).bounds(x, nextY + 6, 200, 20).build());
+                    button -> this.minecraft.setScreen(new TargetMenu(Page.MAIN))
+            ).bounds(x, nextY + 6, 220, 20).build());
         }
     }
 
@@ -133,6 +166,15 @@ public class TargetMenu extends Screen {
     private static Component crystalLabel() {
         boolean on = CombatMode.get() == CombatMode.Mode.CRYSTAL;
         return Component.literal("Auto CRYSTAL PVP BOT: " + (on ? "ON" : "OFF"));
+    }
+
+    private static Component maceLabel() {
+        boolean on = CombatMode.get() == CombatMode.Mode.MACE;
+        return Component.literal("Mace Legit: " + (on ? "ON" : "OFF"));
+    }
+
+    private static Component maceModeLabel() {
+        return Component.literal("Mode: " + TargetSettings.maceMode.getDisplayName());
     }
 
     private static Component toggleLabel(String name, boolean enabled) {
