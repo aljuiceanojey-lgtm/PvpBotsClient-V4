@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "probot",
+  "version": "1.0.0",
+  "name": "ProBotCrystal+CPVPSword",
+  "environment": "client",
+  "mixins": ["probot.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.18.4",
+    "minecraft": "1.21.11",
+    "java": ">=21"
+  }
+}
