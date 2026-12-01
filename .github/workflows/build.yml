@@ -1,27 +1,38 @@
-name: Build mod
+name: Build ProBot Client
 
 on:
   push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
         with:
-          distribution: temurin
           java-version: '21'
+          distribution: 'temurin'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.2.1'
 
-      - run: gradle build
+      - name: Build Mod with Gradle
+        run: gradle build
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload Built Jar
+        uses: actions/upload-artifact@v4
         with:
-          name: probot
-          path: build/libs/*.jar
+          name: ProBotClient-1.21.11
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
