@@ -48,7 +48,6 @@ public class CombatBot {
     private static boolean didHitBeforeCrystal = false;
     private static boolean anchorCharged = false;
 
-    // Auto Mace state machine: 0 = GROUND, 1 = CLIMBING_HIGH, 2 = DIVING_SMASH
     private static int macePhase = 0;
     private static int maceAirTicks = 0;
     private static int maceRocketsUsed = 0;
@@ -62,7 +61,6 @@ public class CombatBot {
             return;
         }
 
-        // 1. Always run Auto Totem first
         tickAutoTotem(client, player);
 
         if (CombatMode.CURRENT == CombatMode.Mode.OFF) {
@@ -112,9 +110,6 @@ public class CombatBot {
         maceRocketsUsed = 0;
     }
 
-    // =========================================================
-    // 1. AUTO TOTEM (1ms / 1s / 2s)
-    // =========================================================
     private static void tickAutoTotem(Minecraft client, LocalPlayer player) {
         if (!TargetSettings.autoTotem) {
             totemTickCounter = 0;
@@ -145,9 +140,6 @@ public class CombatBot {
         totemTickCounter = 0;
     }
 
-    // =========================================================
-    // 2. AUTO CPVP SWORD BOT (Dodge + Crit + 1 Web + Low HP Gap)
-    // =========================================================
     private static void tickSword(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
         float totalHp = player.getHealth() + player.getAbsorptionAmount();
         boolean lowHp = TargetSettings.autoRunAndGap && totalHp <= 9.0F;
@@ -225,9 +217,6 @@ public class CombatBot {
         }
     }
 
-    // =========================================================
-    // 3. AUTO MACE BOT (High Altitude Elytra Climb -> Guaranteed Dive Smash)
-    // =========================================================
     private static void tickMace(Minecraft client, LocalPlayer player, LivingEntity target) {
         int maceSlot = findHotbarItem(player, Items.MACE);
         int windChargeSlot = findHotbarItem(player, Items.WIND_CHARGE);
@@ -241,7 +230,6 @@ public class CombatBot {
 
         faceCharacterOnly(player, target.getEyePosition());
 
-        // ---------------- PHASE 0: ON THE GROUND ----------------
         if (player.onGround()) {
             macePhase = 0;
             maceAirTicks = 0;
@@ -250,7 +238,6 @@ public class CombatBot {
 
             moveAggressiveToward(client, player, target, 1.5);
 
-            // Launch high into the air with Wind Charge straight down
             if (windChargeSlot != -1 && windChargeCooldown == 0 && distSq <= 900.0) {
                 selectSlot(player, windChargeSlot);
                 client.options.keyJump.setDown(true);
@@ -260,7 +247,6 @@ public class CombatBot {
                 return;
             }
 
-            // If no Wind Charge, jump to start Elytra climb if we have Elytra + Firework
             if (hasElytra && fireworkSlot != -1 && distSq <= 900.0) {
                 client.options.keyJump.setDown(true);
                 macePhase = 1;
@@ -269,7 +255,6 @@ public class CombatBot {
 
             client.options.keyJump.setDown(false);
 
-            // Close range fallback on ground
             if (distSq <= 11.5 && attackCooldown == 0) {
                 if (maceSlot != -1) selectSlot(player, maceSlot);
                 else if (spearSlot != -1) selectSlot(player, spearSlot);
@@ -283,14 +268,11 @@ public class CombatBot {
             return;
         }
 
-        // ---------------- IN THE AIR ----------------
         maceAirTicks++;
         if (macePhase == 0) {
             macePhase = 1;
         }
 
-        // Switch from CLIMBING_HIGH (1) to DIVING_SMASH (2) once high above target (>= 15 blocks)
-        // or after using climb rockets, or after 22 air ticks so we NEVER get stuck in the air!
         boolean reachedHighPeak = heightAboveTarget >= 15.0;
         boolean finishedRocketClimb = maceRocketsUsed >= 2 && maceAirTicks >= 14;
         boolean noElytraGear = !hasElytra || fireworkSlot == -1;
@@ -300,24 +282,20 @@ public class CombatBot {
             macePhase = 2;
         }
 
-        // ---------------- PHASE 1: CLIMBING HIGH WITH ELYTRA + FIREWORK ----------------
         if (macePhase == 1) {
             moveDirectlyTowardInAir(client, player, target);
 
-            // 1. Equip Elytra as soon as we leave the ground
             if (!isWearingElytra(player) && armorSwapCooldown == 0) {
                 swapChestArmor(client, player, true);
                 armorSwapCooldown = 2;
             }
 
-            // 2. Tap jump cleanly in mid-air to open Elytra wings
             if (isWearingElytra(player) && (maceAirTicks == 2 || maceAirTicks == 5)) {
                 client.options.keyJump.setDown(true);
             } else {
                 client.options.keyJump.setDown(false);
             }
 
-            // 3. Fire Firework Rocket steeply UPWARD (-76 pitch) toward target to climb very high
             if (isWearingElytra(player) && fireworkSlot != -1 && fireworkCooldown == 0 && maceAirTicks >= 3 && maceRocketsUsed < 2) {
                 selectSlot(player, fireworkSlot);
                 float[] rotsToTarget = getRotationsTo(player, target.position());
@@ -328,7 +306,6 @@ public class CombatBot {
                 return;
             }
 
-            // 4. Optional Spear lunge upward while climbing
             if (spearSlot != -1 && fireworkCooldown > 0 && maceAirTicks == 6) {
                 selectSlot(player, spearSlot);
                 useItemAtTargetSilent(client, player, new Vec3(target.getX(), target.getY() + 8.0, target.getZ()));
@@ -336,18 +313,14 @@ public class CombatBot {
             return;
         }
 
-        // ---------------- PHASE 2: HIGH DIVE & MACE SMASH (0% Air Stuck) ----------------
         client.options.keyJump.setDown(false);
         moveDirectlyTowardInAir(client, player, target);
 
-        // Immediately cancel Elytra flight by swapping back to Chestplate (or unequipping Elytra)
-        // so the player drops straight down onto the enemy at full gravity!
         if (isWearingElytra(player) && armorSwapCooldown == 0) {
             forceCancelElytraAndEquipChestplate(client, player);
             armorSwapCooldown = 2;
         }
 
-        // Hold the Mace while falling
         if (maceSlot != -1) {
             selectSlot(player, maceSlot);
         } else if (spearSlot != -1) {
@@ -356,16 +329,12 @@ public class CombatBot {
             equipBestSword(player);
         }
 
-        // Execute the falling Mace Smash right as we reach the target
         if (distSq <= 22.0 && attackCooldown == 0) {
             attackEntity(client, player, target);
             attackCooldown = 4;
         }
     }
 
-    // =========================================================
-    // 4. AUTO CRYSTAL PVP BOT (Safe Path-Finding Pearl, Never Runs, Smart Obby/Anchor)
-    // =========================================================
     private static void tickCrystal(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
         if (isEatingGap) {
             client.options.keyUse.setDown(false);
@@ -377,7 +346,6 @@ public class CombatBot {
         boolean playerInHole = isEntityInHole(level, player);
         boolean sameLevel = Math.abs(player.getY() - target.getY()) <= 1.25;
 
-        // 1. SAFE AUTO PEARL: Finds a clear arc/path and never pearls into the floor or walls
         if (TargetSettings.autoPearl && pearlCooldown == 0) {
             boolean shouldPearlIntoHole = enemyInHole && distSq > 6.25 && distSq <= 900.0;
             boolean shouldPearlCloseGap = distSq > 42.0 && distSq <= 1600.0;
@@ -392,17 +360,14 @@ public class CombatBot {
                         pearlCooldown = 32;
                         return;
                     } else {
-                        // Obstacle directly in front: strafe around it to find a clear pearl line
                         moveAroundObstacleToward(client, player, level, target);
                     }
                 }
             }
         }
 
-        // 2. Always move aggressively toward the enemy (never backs up)
         moveAggressiveToward(client, player, target, enemyInHole ? 0.8 : 2.2);
 
-        // 3. Break existing End Crystal near the enemy if safe for us
         EndCrystal targetCrystal = findSafeCrystalToDetonate(level, player, target);
         if (targetCrystal != null && crystalBreakCooldown == 0) {
             attackEntity(client, player, targetCrystal);
@@ -411,7 +376,6 @@ public class CombatBot {
             return;
         }
 
-        // 4. Same level & close: Hit the enemy first with sword, then crystal
         if (sameLevel && distSq <= 11.5 && !didHitBeforeCrystal && attackCooldown == 0) {
             equipBestSword(player);
             if (player.getAttackStrengthScale(0.5F) >= 0.85F) {
@@ -422,7 +386,6 @@ public class CombatBot {
             }
         }
 
-        // 5. Auto Anchor when stuck/close or in hole: go in, place safety Obsidian, then Anchor
         if (TargetSettings.autoAnchor && anchorCooldown == 0 && (enemyInHole || playerInHole || distSq <= 12.0)) {
             if (trySafeAnchorWithObsidian(client, player, level, target)) {
                 anchorCooldown = 10;
@@ -430,7 +393,6 @@ public class CombatBot {
             }
         }
 
-        // 6. Place & break End Crystal on valid Obsidian/Bedrock near enemy
         int crystalSlot = findHotbarItem(player, Items.END_CRYSTAL);
         if (crystalSlot != -1) {
             BlockPos bestBase = findSmartCrystalBase(level, player, target);
@@ -441,7 +403,6 @@ public class CombatBot {
                 return;
             }
 
-            // 7. Place 1 smart Obsidian at enemy feet level if no base exists
             if (bestBase == null && TargetSettings.autoObsidian && obsidianCooldown == 0) {
                 int obbySlot = findHotbarItem(player, Items.OBSIDIAN);
                 if (obbySlot != -1) {
@@ -455,13 +416,9 @@ public class CombatBot {
             }
         }
 
-        // 8. Fallback: fight aggressively with sword (never retreats)
         attackWithSwordAggressively(client, player, target);
     }
 
-    // =========================================================
-    // SAFE PEARL TRAJECTORY & PATH FINDER (Never Pearls Into Ground)
-    // =========================================================
     private static float[] findSafePearlRotation(Level level, LocalPlayer player, LivingEntity target, boolean enemyInHole) {
         BlockPos tPos = target.blockPosition();
         Vec3 targetCenter = enemyInHole
@@ -471,9 +428,7 @@ public class CombatBot {
         float[] baseRots = getRotationsTo(player, targetCenter);
         float baseYaw = baseRots[0];
 
-        // Check straight ahead first, then left/right angles to curve around obstacles
         float[] yawOffsets = {0.0F, -6.0F, 6.0F, -12.0F, 12.0F, -20.0F, 20.0F, -30.0F, 30.0F};
-        // Only upward/arc pitches (-10 to -56 degrees) so it NEVER throws a pearl down into the floor
         float[] pitches = enemyInHole
             ? new float[]{-26.0F, -32.0F, -38.0F, -44.0F, -20.0F, -50.0F, -15.0F, -56.0F}
             : new float[]{-12.0F, -18.0F, -24.0F, -30.0F, -8.0F, -36.0F, -42.0F, -48.0F};
@@ -522,7 +477,6 @@ public class CombatBot {
                 }
 
                 if (!isPassableForPearl(level, sampleBlock)) {
-                    // Reject any trajectory that hits the ground or wall near the player (< 4.2 blocks away)
                     if (tick <= 3 || distSqr(sample, startEye) < 17.6) {
                         return -1.0;
                     }
@@ -593,9 +547,6 @@ public class CombatBot {
         applyDirectionalMovement(client, player, target.position(), 1.0, strafeDir * 0.85);
     }
 
-    // =========================================================
-    // SILENT PACKET ROTATION HELPERS (Screen Never Moves)
-    // =========================================================
     private static void useItemAtTargetSilent(Minecraft client, LocalPlayer player, Vec3 targetVec) {
         float[] rots = getRotationsTo(player, targetVec);
         useItemWithCustomRotationSilent(client, player, rots[0], rots[1]);
@@ -615,7 +566,6 @@ public class CombatBot {
         client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
         player.swing(InteractionHand.MAIN_HAND);
 
-        // Immediately restore camera yaw/pitch on the same tick so the screen does not move
         player.setYRot(savedYaw);
         player.setXRot(savedPitch);
     }
@@ -640,9 +590,6 @@ public class CombatBot {
         player.yHeadRot = rots[0];
     }
 
-    // =========================================================
-    // SMART CRYSTAL & ANCHOR HELPERS
-    // =========================================================
     private static boolean trySafeAnchorWithObsidian(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
         int anchorSlot = findHotbarItem(player, Items.RESPAWN_ANCHOR);
         int glowstoneSlot = findHotbarItem(player, Items.GLOWSTONE);
@@ -701,7 +648,7 @@ public class CombatBot {
             if (!level.getBlockState(pos).canBeReplaced()) continue;
             if (!level.getEntitiesOfClass(Entity.class, blockBox(pos)).isEmpty()) continue;
 
-            double d = pos.distSqr(hazardPos);
+            double d = distSqr(centerOf(pos), centerOf(hazardPos));
             if (d < bestDist) {
                 bestDist = d;
                 best = pos;
@@ -724,7 +671,7 @@ public class CombatBot {
     }
 
     private static boolean isCrystalSafeForPlayer(LocalPlayer player, Vec3 crystalPos) {
-        double distSq = player.distanceToSqr(crystalPos);
+        double distSq = distSqr(player.position(), crystalPos);
         float totalHp = player.getHealth() + player.getAbsorptionAmount();
         if (totalHp <= 8.0F && distSq < 9.0 && crystalPos.y >= player.getY() - 0.5) {
             return false;
@@ -746,7 +693,7 @@ public class CombatBot {
 
                     BlockPos crystalSpace = pos.above();
                     if (!level.getBlockState(crystalSpace).isAir()) continue;
-                    if (player.distanceToSqr(centerOf(pos)) > 20.25) continue;
+                    if (distSqr(player.position(), centerOf(pos)) > 20.25) continue;
 
                     Vec3 crystalVec = bottomCenterOf(crystalSpace);
                     if (!isCrystalSafeForPlayer(player, crystalVec)) continue;
@@ -757,10 +704,10 @@ public class CombatBot {
                     );
                     if (!level.getEntitiesOfClass(Entity.class, box).isEmpty()) continue;
 
-                    double enemyDistSq = target.distanceToSqr(crystalVec);
+                    double enemyDistSq = distSqr(target.position(), crystalVec);
                     if (enemyDistSq < 1.2 || enemyDistSq > 16.0) continue;
 
-                    double playerDistSq = player.distanceToSqr(crystalVec);
+                    double playerDistSq = distSqr(player.position(), crystalVec);
                     double score = enemyDistSq - (playerDistSq * 0.25);
                     if (score < bestScore) {
                         bestScore = score;
@@ -782,15 +729,15 @@ public class CombatBot {
                 BlockPos base = targetFeet.relative(dir, step).below();
                 if (!level.getBlockState(base).canBeReplaced()) continue;
                 if (!level.getBlockState(base.above()).isAir()) continue;
-                if (player.distanceToSqr(centerOf(base)) > 18.0) continue;
+                if (distSqr(player.position(), centerOf(base)) > 18.0) continue;
 
                 if (!level.getEntitiesOfClass(Entity.class, blockBox(base)).isEmpty()) continue;
 
                 Vec3 crystalVec = bottomCenterOf(base.above());
                 if (!isCrystalSafeForPlayer(player, crystalVec)) continue;
 
-                double enemyDist = target.distanceToSqr(crystalVec);
-                double playerDist = player.distanceToSqr(crystalVec);
+                double enemyDist = distSqr(target.position(), crystalVec);
+                double playerDist = distSqr(player.position(), crystalVec);
                 if (playerDist < enemyDist) continue;
 
                 if (enemyDist < bestScore) {
@@ -814,9 +761,6 @@ public class CombatBot {
         return solidSides >= 3;
     }
 
-    // =========================================================
-    // TARGETING & INVENTORY HELPERS
-    // =========================================================
     private static LivingEntity findTarget(LocalPlayer player, Level level) {
         List<LivingEntity> candidates = level.getEntitiesOfClass(
             LivingEntity.class,
@@ -976,7 +920,7 @@ public class CombatBot {
         BlockPos targetPos = target.blockPosition();
         for (Direction dir : HORIZONTAL_DIRS) {
             BlockPos pos = targetPos.relative(dir);
-            if (level.getBlockState(pos).canBeReplaced() && player.distanceToSqr(centerOf(pos)) <= 18.0) {
+            if (level.getBlockState(pos).canBeReplaced() && distSqr(player.position(), centerOf(pos)) <= 18.0) {
                 if (level.getEntitiesOfClass(Entity.class, blockBox(pos)).isEmpty()) {
                     return pos;
                 }
@@ -1011,14 +955,11 @@ public class CombatBot {
 
     private static void attackEntity(Minecraft client, LocalPlayer player, Entity target) {
         if (client.gameMode == null) return;
-        faceCharacterOnly(player, target.getBoundingBox().getCenter());
+        faceCharacterOnly(player, target.getEyePosition());
         client.gameMode.attack(player, target);
         player.swing(InteractionHand.MAIN_HAND);
     }
 
-    // =========================================================
-    // GEOMETRY & MOVEMENT HELPERS (Screen Never Rotates)
-    // =========================================================
     private static AABB blockBox(BlockPos pos) {
         return new AABB(
             pos.getX(), pos.getY(), pos.getZ(),
