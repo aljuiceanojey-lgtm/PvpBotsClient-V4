@@ -15,8 +15,8 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -26,6 +26,10 @@ import java.util.Comparator;
 import java.util.List;
 
 public class CombatBot {
+    private static final Direction[] HORIZONTAL_DIRS = {
+        Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST
+    };
+
     private static int crystalPlaceCooldown = 0;
     private static int crystalBreakCooldown = 0;
     private static int attackCooldown = 0;
@@ -42,6 +46,7 @@ public class CombatBot {
     private static int strafeDir = 1;
     private static boolean isEatingGap = false;
     private static boolean didHitBeforeCrystal = false;
+    private static boolean anchorCharged = false;
 
     // Auto Mace state machine: 0 = GROUND, 1 = CLIMBING_HIGH, 2 = DIVING_SMASH
     private static int macePhase = 0;
@@ -188,9 +193,7 @@ public class CombatBot {
         equipBestSword(player);
         moveAndDodge(client, player, target, 2.3);
 
-        if (distSq <= 14.0 && player.onGround()) {
-            player.jumpFromGround();
-        }
+        client.options.keyJump.setDown(distSq <= 14.0 && player.onGround());
 
         double dy = player.getDeltaMovement().y;
         boolean fallingCritReady = !player.onGround() && dy < -0.08;
@@ -214,9 +217,7 @@ public class CombatBot {
         moveAggressiveToward(client, player, target, 2.0);
 
         double distSq = player.distanceToSqr(target);
-        if (distSq <= 14.0 && player.onGround()) {
-            player.jumpFromGround();
-        }
+        client.options.keyJump.setDown(distSq <= 14.0 && player.onGround());
 
         if (distSq <= 11.5 && attackCooldown == 0 && player.getAttackStrengthScale(0.5F) >= 0.9F) {
             attackEntity(client, player, target);
@@ -245,7 +246,6 @@ public class CombatBot {
             macePhase = 0;
             maceAirTicks = 0;
             maceRocketsUsed = 0;
-            client.options.keyJump.setDown(false);
             client.options.keyUse.setDown(false);
 
             moveAggressiveToward(client, player, target, 1.5);
@@ -253,7 +253,7 @@ public class CombatBot {
             // Launch high into the air with Wind Charge straight down
             if (windChargeSlot != -1 && windChargeCooldown == 0 && distSq <= 900.0) {
                 selectSlot(player, windChargeSlot);
-                player.jumpFromGround();
+                client.options.keyJump.setDown(true);
                 useItemWithCustomRotationSilent(client, player, player.getYRot(), 90.0F);
                 windChargeCooldown = 12;
                 macePhase = 1;
@@ -262,10 +262,12 @@ public class CombatBot {
 
             // If no Wind Charge, jump to start Elytra climb if we have Elytra + Firework
             if (hasElytra && fireworkSlot != -1 && distSq <= 900.0) {
-                player.jumpFromGround();
+                client.options.keyJump.setDown(true);
                 macePhase = 1;
                 return;
             }
+
+            client.options.keyJump.setDown(false);
 
             // Close range fallback on ground
             if (distSq <= 11.5 && attackCooldown == 0) {
@@ -308,7 +310,7 @@ public class CombatBot {
                 armorSwapCooldown = 2;
             }
 
-            // 2. Tap jump cleanly for 1 tick in mid-air to open Elytra wings
+            // 2. Tap jump cleanly in mid-air to open Elytra wings
             if (isWearingElytra(player) && (maceAirTicks == 2 || maceAirTicks == 5)) {
                 client.options.keyJump.setDown(true);
             } else {
@@ -329,7 +331,7 @@ public class CombatBot {
             // 4. Optional Spear lunge upward while climbing
             if (spearSlot != -1 && fireworkCooldown > 0 && maceAirTicks == 6) {
                 selectSlot(player, spearSlot);
-                useItemAtTargetSilent(client, player, target.position().add(0, 8.0, 0));
+                useItemAtTargetSilent(client, player, new Vec3(target.getX(), target.getY() + 8.0, target.getZ()));
             }
             return;
         }
@@ -345,7 +347,7 @@ public class CombatBot {
             armorSwapCooldown = 2;
         }
 
-        // Hold the Mace while falling (do not swing early out of range)
+        // Hold the Mace while falling
         if (maceSlot != -1) {
             selectSlot(player, maceSlot);
         } else if (spearSlot != -1) {
@@ -461,16 +463,17 @@ public class CombatBot {
     // SAFE PEARL TRAJECTORY & PATH FINDER (Never Pearls Into Ground)
     // =========================================================
     private static float[] findSafePearlRotation(Level level, LocalPlayer player, LivingEntity target, boolean enemyInHole) {
+        BlockPos tPos = target.blockPosition();
         Vec3 targetCenter = enemyInHole
-            ? Vec3.atBottomCenterOf(target.blockPosition()).add(0, 0.5, 0)
-            : target.position().add(0, 0.5, 0);
+            ? new Vec3(tPos.getX() + 0.5, tPos.getY() + 0.5, tPos.getZ() + 0.5)
+            : new Vec3(target.getX(), target.getY() + 0.5, target.getZ());
 
         float[] baseRots = getRotationsTo(player, targetCenter);
         float baseYaw = baseRots[0];
 
         // Check straight ahead first, then left/right angles to curve around obstacles
         float[] yawOffsets = {0.0F, -6.0F, 6.0F, -12.0F, 12.0F, -20.0F, 20.0F, -30.0F, 30.0F};
-        // Only upward/arc pitches (-10 to -58 degrees) so it NEVER throws a pearl down into the floor
+        // Only upward/arc pitches (-10 to -56 degrees) so it NEVER throws a pearl down into the floor
         float[] pitches = enemyInHole
             ? new float[]{-26.0F, -32.0F, -38.0F, -44.0F, -20.0F, -50.0F, -15.0F, -56.0F}
             : new float[]{-12.0F, -18.0F, -24.0F, -30.0F, -8.0F, -36.0F, -42.0F, -48.0F};
@@ -504,37 +507,37 @@ public class CombatBot {
         double vz = Math.cos(yawRad) * Math.cos(pitchRad) * 1.5;
 
         Vec3 startEye = player.getEyePosition();
+        BlockPos startBlock = toBlockPos(startEye.x, startEye.y, startEye.z);
         Vec3 pos = startEye;
         Vec3 lastSafePos = pos;
 
         for (int tick = 0; tick < 50; tick++) {
             for (int step = 1; step <= 4; step++) {
                 double frac = step / 4.0;
-                Vec3 sample = pos.add(vx * frac, vy * frac, vz * frac);
-                BlockPos sampleBlock = BlockPos.containing(sample.x, sample.y, sample.z);
+                Vec3 sample = new Vec3(pos.x + vx * frac, pos.y + vy * frac, pos.z + vz * frac);
+                BlockPos sampleBlock = toBlockPos(sample.x, sample.y, sample.z);
 
-                // Ignore the block our own head is inside on tick 0
-                if (tick == 0 && sampleBlock.equals(BlockPos.containing(startEye))) {
+                if (tick == 0 && sampleBlock.equals(startBlock)) {
                     continue;
                 }
 
                 if (!isPassableForPearl(level, sampleBlock)) {
                     // Reject any trajectory that hits the ground or wall near the player (< 4.2 blocks away)
-                    if (tick <= 3 || sample.distanceToSqr(startEye) < 17.6) {
+                    if (tick <= 3 || distSqr(sample, startEye) < 17.6) {
                         return -1.0;
                     }
 
-                    double distSqToTarget = lastSafePos.distanceToSqr(targetCenter);
+                    double distSqToTarget = distSqr(lastSafePos, targetCenter);
                     double yDiff = Math.abs(lastSafePos.y - targetCenter.y);
-                    BlockPos landingBlock = BlockPos.containing(lastSafePos.x, lastSafePos.y, lastSafePos.z);
+                    BlockPos landingBlock = toBlockPos(lastSafePos.x, lastSafePos.y, lastSafePos.z);
                     if (distSqToTarget <= 7.0 && yDiff <= 2.5 && isSafePearlLanding(level, landingBlock)) {
                         return distSqToTarget;
                     }
                     return -1.0;
                 }
 
-                // Direct air pass through the target's space
-                double distSqToTargetBody = sample.distanceToSqr(targetCenter.add(0, 0.6, 0));
+                Vec3 targetBody = new Vec3(targetCenter.x, targetCenter.y + 0.6, targetCenter.z);
+                double distSqToTargetBody = distSqr(sample, targetBody);
                 if (tick >= 3 && distSqToTargetBody <= 1.5 && isSafePearlLanding(level, sampleBlock)) {
                     return distSqToTargetBody;
                 }
@@ -542,7 +545,7 @@ public class CombatBot {
                 lastSafePos = sample;
             }
 
-            pos = pos.add(vx, vy, vz);
+            pos = new Vec3(pos.x + vx, pos.y + vy, pos.z + vz);
             vx *= 0.99;
             vy = vy * 0.99 - 0.03;
             vz *= 0.99;
@@ -553,7 +556,7 @@ public class CombatBot {
 
     private static boolean isPassableForPearl(Level level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
-        return state.isAir() || state.getCollisionShape(level, pos).isEmpty();
+        return state.isAir() || state.canBeReplaced();
     }
 
     private static boolean isSafePearlLanding(Level level, BlockPos feetPos) {
@@ -569,12 +572,12 @@ public class CombatBot {
             float[] rots = getRotationsTo(player, target.position());
             double leftRad = Math.toRadians(rots[0] - 45.0F);
             double rightRad = Math.toRadians(rots[0] + 45.0F);
-            BlockPos leftCheck = BlockPos.containing(
+            BlockPos leftCheck = toBlockPos(
                 player.getX() - Math.sin(leftRad) * 2.0,
                 player.getY() + 1.0,
                 player.getZ() + Math.cos(leftRad) * 2.0
             );
-            BlockPos rightCheck = BlockPos.containing(
+            BlockPos rightCheck = toBlockPos(
                 player.getX() - Math.sin(rightRad) * 2.0,
                 player.getY() + 1.0,
                 player.getZ() + Math.cos(rightRad) * 2.0
@@ -658,17 +661,18 @@ public class CombatBot {
                 }
             }
 
-            BlockState state = level.getBlockState(existingAnchor);
-            int charges = state.getValue(RespawnAnchorBlock.CHARGE);
-            if (charges == 0) {
+            if (!anchorCharged) {
                 interactWithBlock(client, player, glowstoneSlot, existingAnchor, Direction.UP);
+                anchorCharged = true;
             } else {
                 int safeSlot = findNonGlowstoneSlot(player);
                 interactWithBlock(client, player, safeSlot, existingAnchor, Direction.UP);
+                anchorCharged = false;
             }
             return true;
         }
 
+        anchorCharged = false;
         BlockPos placePos = findAnchorPlaceSpot(level, player, target);
         if (placePos != null) {
             placeBlockAt(client, player, anchorSlot, placePos);
@@ -692,10 +696,10 @@ public class CombatBot {
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
 
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
+        for (Direction dir : HORIZONTAL_DIRS) {
             BlockPos pos = playerFeet.relative(dir);
             if (!level.getBlockState(pos).canBeReplaced()) continue;
-            if (!level.getEntities(null, new AABB(pos)).isEmpty()) continue;
+            if (!level.getEntitiesOfClass(Entity.class, blockBox(pos)).isEmpty()) continue;
 
             double d = pos.distSqr(hazardPos);
             if (d < bestDist) {
@@ -742,14 +746,16 @@ public class CombatBot {
 
                     BlockPos crystalSpace = pos.above();
                     if (!level.getBlockState(crystalSpace).isAir()) continue;
-                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 20.25) continue;
+                    if (player.distanceToSqr(centerOf(pos)) > 20.25) continue;
 
-                    Vec3 crystalVec = Vec3.atBottomCenterOf(crystalSpace);
+                    Vec3 crystalVec = bottomCenterOf(crystalSpace);
                     if (!isCrystalSafeForPlayer(player, crystalVec)) continue;
 
-                    AABB box = new AABB(crystalSpace.getX(), crystalSpace.getY(), crystalSpace.getZ(),
-                        crystalSpace.getX() + 1.0, crystalSpace.getY() + 2.0, crystalSpace.getZ() + 1.0);
-                    if (!level.getEntities(null, box).isEmpty()) continue;
+                    AABB box = new AABB(
+                        crystalSpace.getX(), crystalSpace.getY(), crystalSpace.getZ(),
+                        crystalSpace.getX() + 1.0, crystalSpace.getY() + 2.0, crystalSpace.getZ() + 1.0
+                    );
+                    if (!level.getEntitiesOfClass(Entity.class, box).isEmpty()) continue;
 
                     double enemyDistSq = target.distanceToSqr(crystalVec);
                     if (enemyDistSq < 1.2 || enemyDistSq > 16.0) continue;
@@ -771,17 +777,16 @@ public class CombatBot {
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
 
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
+        for (Direction dir : HORIZONTAL_DIRS) {
             for (int step = 1; step <= 2; step++) {
                 BlockPos base = targetFeet.relative(dir, step).below();
                 if (!level.getBlockState(base).canBeReplaced()) continue;
                 if (!level.getBlockState(base.above()).isAir()) continue;
-                if (player.distanceToSqr(Vec3.atCenterOf(base)) > 18.0) continue;
+                if (player.distanceToSqr(centerOf(base)) > 18.0) continue;
 
-                AABB placeBox = new AABB(base);
-                if (!level.getEntities(null, placeBox).isEmpty()) continue;
+                if (!level.getEntitiesOfClass(Entity.class, blockBox(base)).isEmpty()) continue;
 
-                Vec3 crystalVec = Vec3.atBottomCenterOf(base.above());
+                Vec3 crystalVec = bottomCenterOf(base.above());
                 if (!isCrystalSafeForPlayer(player, crystalVec)) continue;
 
                 double enemyDist = target.distanceToSqr(crystalVec);
@@ -800,7 +805,7 @@ public class CombatBot {
     private static boolean isEntityInHole(Level level, LivingEntity entity) {
         BlockPos feet = entity.blockPosition();
         int solidSides = 0;
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
+        for (Direction dir : HORIZONTAL_DIRS) {
             BlockState state = level.getBlockState(feet.relative(dir));
             if (!state.canBeReplaced()) {
                 solidSides++;
@@ -813,22 +818,25 @@ public class CombatBot {
     // TARGETING & INVENTORY HELPERS
     // =========================================================
     private static LivingEntity findTarget(LocalPlayer player, Level level) {
-        List<Entity> candidates = level.getEntities(player, player.getBoundingBox().inflate(48.0), e -> {
-            if (!(e instanceof LivingEntity living) || !living.isAlive() || e == player) return false;
+        List<LivingEntity> candidates = level.getEntitiesOfClass(
+            LivingEntity.class,
+            player.getBoundingBox().inflate(48.0),
+            e -> {
+                if (!e.isAlive() || e == player) return false;
 
-            if (CombatMode.CURRENT == CombatMode.Mode.MACE) {
-                if (e instanceof Player p) return TargetSettings.macePlayersOnly && !p.isCreative() && !p.isSpectator();
-                if (e instanceof Mob) return TargetSettings.maceMobsOnly;
+                if (CombatMode.CURRENT == CombatMode.Mode.MACE) {
+                    if (e instanceof Player p) return TargetSettings.macePlayersOnly && !p.isCreative() && !p.isSpectator();
+                    if (e instanceof Mob) return TargetSettings.maceMobsOnly;
+                    return false;
+                }
+
+                if (e instanceof Player p) return TargetSettings.players && !p.isCreative() && !p.isSpectator();
+                if (e instanceof Mob) return TargetSettings.mobs;
                 return false;
             }
-
-            if (e instanceof Player p) return TargetSettings.players && !p.isCreative() && !p.isSpectator();
-            if (e instanceof Mob) return TargetSettings.mobs;
-            return false;
-        });
+        );
 
         return candidates.stream()
-            .map(e -> (LivingEntity) e)
             .min(Comparator.comparingDouble(player::distanceToSqr))
             .orElse(null);
     }
@@ -870,11 +878,8 @@ public class CombatBot {
 
     private static void forceCancelElytraAndEquipChestplate(Minecraft client, LocalPlayer player) {
         if (client.gameMode == null) return;
-        // First try to swap with any Chestplate in inventory
         swapChestArmor(client, player, false);
 
-        // If still wearing Elytra (meaning player has no Chestplate in inventory),
-        // quick-move Elytra out of armor slot 6 so glide is 100% cancelled and we never float in the air!
         if (isWearingElytra(player)) {
             client.gameMode.handleInventoryMouseClick(
                 player.inventoryMenu.containerId,
@@ -955,7 +960,7 @@ public class CombatBot {
             || level.getBlockState(feet.above()).is(Blocks.COBWEB);
     }
 
-    private static BlockPos findNearbyBlock(Level level, BlockPos center, int radius, net.minecraft.world.level.block.Block block) {
+    private static BlockPos findNearbyBlock(Level level, BlockPos center, int radius, Block block) {
         for (int x = -radius; x <= radius; x++) {
             for (int y = -1; y <= 2; y++) {
                 for (int z = -radius; z <= radius; z++) {
@@ -969,10 +974,10 @@ public class CombatBot {
 
     private static BlockPos findAnchorPlaceSpot(Level level, LocalPlayer player, LivingEntity target) {
         BlockPos targetPos = target.blockPosition();
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
+        for (Direction dir : HORIZONTAL_DIRS) {
             BlockPos pos = targetPos.relative(dir);
-            if (level.getBlockState(pos).canBeReplaced() && player.distanceToSqr(Vec3.atCenterOf(pos)) <= 18.0) {
-                if (level.getEntities(null, new AABB(pos)).isEmpty()) {
+            if (level.getBlockState(pos).canBeReplaced() && player.distanceToSqr(centerOf(pos)) <= 18.0) {
+                if (level.getEntitiesOfClass(Entity.class, blockBox(pos)).isEmpty()) {
                     return pos;
                 }
             }
@@ -983,7 +988,7 @@ public class CombatBot {
     private static void placeCrystalOnBase(Minecraft client, LocalPlayer player, int crystalSlot, BlockPos basePos) {
         if (client.gameMode == null) return;
         selectSlot(player, crystalSlot);
-        Vec3 hitVec = Vec3.atCenterOf(basePos).add(0, 0.5, 0);
+        Vec3 hitVec = new Vec3(basePos.getX() + 0.5, basePos.getY() + 1.0, basePos.getZ() + 0.5);
         faceCharacterOnly(player, hitVec);
         BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, basePos, false);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
@@ -997,7 +1002,7 @@ public class CombatBot {
     private static void interactWithBlock(Minecraft client, LocalPlayer player, int slot, BlockPos pos, Direction face) {
         if (client.gameMode == null) return;
         selectSlot(player, slot);
-        Vec3 hitVec = Vec3.atCenterOf(pos);
+        Vec3 hitVec = centerOf(pos);
         faceCharacterOnly(player, hitVec);
         BlockHitResult hit = new BlockHitResult(hitVec, face, pos, false);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
@@ -1012,8 +1017,34 @@ public class CombatBot {
     }
 
     // =========================================================
-    // MOVEMENT HELPERS (Screen Never Rotates)
+    // GEOMETRY & MOVEMENT HELPERS (Screen Never Rotates)
     // =========================================================
+    private static AABB blockBox(BlockPos pos) {
+        return new AABB(
+            pos.getX(), pos.getY(), pos.getZ(),
+            pos.getX() + 1.0, pos.getY() + 1.0, pos.getZ() + 1.0
+        );
+    }
+
+    private static Vec3 centerOf(BlockPos pos) {
+        return new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+    }
+
+    private static Vec3 bottomCenterOf(BlockPos pos) {
+        return new Vec3(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+    }
+
+    private static BlockPos toBlockPos(double x, double y, double z) {
+        return new BlockPos((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+    }
+
+    private static double distSqr(Vec3 a, Vec3 b) {
+        double dx = a.x - b.x;
+        double dy = a.y - b.y;
+        double dz = a.z - b.z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
     private static void moveDirectlyTowardInAir(Minecraft client, LocalPlayer player, LivingEntity target) {
         applyDirectionalMovement(client, player, target.position(), 1.0, 0.0);
     }
@@ -1059,7 +1090,7 @@ public class CombatBot {
         client.options.keyDown.setDown(forwardKey < -0.25);
         client.options.keyLeft.setDown(leftKey > 0.25);
         client.options.keyRight.setDown(leftKey < -0.25);
-        player.setSprinting(forwardKey > 0.25);
+        client.options.keySprint.setDown(forwardKey > 0.25);
     }
 
     private static double wrapDegrees(double degrees) {
@@ -1080,9 +1111,10 @@ public class CombatBot {
         client.options.keyLeft.setDown(false);
         client.options.keyRight.setDown(false);
         client.options.keyJump.setDown(false);
+        client.options.keySprint.setDown(false);
         if (isEatingGap) {
             client.options.keyUse.setDown(false);
             isEatingGap = false;
         }
     }
-    }
+            }
