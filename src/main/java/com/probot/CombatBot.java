@@ -31,6 +31,7 @@ import net.minecraft.world.phys.Vec3;
 public final class CombatBot {
     private static int pearlCooldown = 0;
     private static int actionDelay = 0;
+    private static int obsidianCooldown = 0;
     private static int windChargeCooldown = 0;
     private static int lungeCooldown = 0;
     private static int fireworkCooldown = 0;
@@ -40,6 +41,10 @@ public final class CombatBot {
 
     // Prevents multiple slot/inventory packets in the same tick ("Bad packet" fix)
     private static boolean swappedSlotThisTick = false;
+
+    // Hit-Crystal combo state (hit enemy first, then place crystal)
+    private static boolean didHitBeforeCrystal = false;
+    private static int hitCrystalTimer = 0;
 
     // Dodge strafe state
     private static int strafeTimer = 0;
@@ -75,12 +80,19 @@ public final class CombatBot {
 
         if (pearlCooldown > 0) pearlCooldown--;
         if (actionDelay > 0) actionDelay--;
+        if (obsidianCooldown > 0) obsidianCooldown--;
         if (windChargeCooldown > 0) windChargeCooldown--;
         if (lungeCooldown > 0) lungeCooldown--;
         if (fireworkCooldown > 0) fireworkCooldown--;
         if (webCooldown > 0) webCooldown--;
         if (chestSwapCooldown > 0) chestSwapCooldown--;
         if (maceSwingCooldown > 0) maceSwingCooldown--;
+        if (hitCrystalTimer > 0) {
+            hitCrystalTimer--;
+            if (hitCrystalTimer == 0) {
+                didHitBeforeCrystal = false;
+            }
+        }
 
         // 1. Always run Auto Totem with configurable delay (1ms / 1s / 2s)
         if (tickAutoTotem(client)) {
@@ -194,13 +206,11 @@ public final class CombatBot {
         double dist = player.distanceTo(target);
         float hp = player.getHealth() + player.getAbsorptionAmount();
 
-        // Low HP survival mode: Web enemy once, run away, and eat Golden Apple
         boolean needHeal = TargetSettings.autoRunAndGap
                 && (hp <= 9.0F || (eatingGap && hp < 16.0F))
                 && hasGoldenApple(player);
 
         if (needHeal) {
-            // If enemy is close and not webbed yet, trap them with 1 web before running
             if (TargetSettings.autoWeb && dist <= 4.0 && webCooldown == 0 && !isTargetInWeb(client, target)) {
                 if (tryPlaceSingleWeb(client, target)) {
                     return;
@@ -229,8 +239,6 @@ public final class CombatBot {
 
         equipBestSword(client);
         faceCharacterOnly(player, target);
-
-        // Dodge enemy by strafing left/right and jumping for critical hits
         moveAndDodge(client, target, 2.3, true, true);
 
         if (dist <= 3.7) {
@@ -244,57 +252,10 @@ public final class CombatBot {
         }
     }
 
-    private static boolean isTargetInWeb(Minecraft client, LivingEntity target) {
-        BlockPos pos = target.blockPosition();
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    if (client.level.getBlockState(pos.offset(dx, dy, dz)).is(Blocks.COBWEB)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean tryPlaceSingleWeb(Minecraft client, LivingEntity target) {
-        LocalPlayer player = client.player;
-        BlockPos targetFeet = target.blockPosition();
-
-        if (!client.level.getBlockState(targetFeet).isAir()) {
-            return false;
-        }
-        if (client.level.getBlockState(targetFeet.below()).isAir()) {
-            return false;
-        }
-        if (!selectItem(client, Items.COBWEB)) {
-            return false;
-        }
-
-        placeOnTop(client, targetFeet.below());
-        webCooldown = 70; // 3.5s cooldown so it only places ONE web
-        actionDelay = 2;
-        return true;
-    }
-
-    private static boolean hasGoldenApple(LocalPlayer player) {
-        return hasItemInHotbar(player, Items.ENCHANTED_GOLDEN_APPLE)
-                || hasItemInHotbar(player, Items.GOLDEN_APPLE);
-    }
-
-    private static boolean equipGoldenApple(Minecraft client) {
-        if (selectItem(client, Items.ENCHANTED_GOLDEN_APPLE)) {
-            return true;
-        }
-        return selectItem(client, Items.GOLDEN_APPLE);
-    }
-
     /**
-     * Speed Elytra Mace Bot:
-     * - Auto swaps Elytra onto chestplate slot to glide/boost with speed toward target
-     * - Uses Wind Charge / Firework / Spear lunge for high speed air dive
-     * - Does NOT punch spam on ground; waits for falling speed, then auto-swaps Chestplate + Mace for 1-hit smash
+     * 100% LEGIT Auto Mace Bot (No velocity/fly hacks!):
+     * - Uses natural Wind Charge jump or Firework glide
+     * - Auto swaps Elytra -> Chestplate + Mace right before landing the smash
      */
     private static void tickMace(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
@@ -302,14 +263,13 @@ public final class CombatBot {
 
         double dist = player.distanceTo(target);
         boolean airborne = !player.onGround();
-        boolean fallingFast = airborne && (player.fallDistance > 1.2F || player.getDeltaMovement().y < -0.12);
+        boolean fallingReady = airborne && player.fallDistance > 1.25F;
 
         faceCharacterOnly(player, target);
-        moveAndDodge(client, target, 1.4, true, false);
+        moveAndDodge(client, target, 1.6, true, false);
 
-        // 1. AUTO SWAP CHESTPLATE + MACE SMASH when falling onto the enemy
-        if ((fallingFast || player.isFallFlying()) && dist <= 4.6 && maceSwingCooldown == 0) {
-            // Auto swap Chestplate back on right before hitting
+        // 1. Legit Mid-Air Mace Smash: Swap back to Chestplate + Mace right before hitting enemy
+        if ((fallingReady || player.isFallFlying()) && dist <= 4.2 && maceSwingCooldown == 0) {
             if (isWearingElytra(player)) {
                 swapChestArmor(client, false);
             }
@@ -317,19 +277,19 @@ public final class CombatBot {
             if (selectItem(client, Items.MACE)) {
                 client.gameMode.attack(player, target);
                 player.swing(InteractionHand.MAIN_HAND);
-                maceSwingCooldown = 10;
+                maceSwingCooldown = 12;
                 return;
             }
         }
 
-        // 2. If airborne and not gliding yet, equip Elytra and activate glide + speed boost
-        if (airborne && dist > 3.2 && hasElytraAvailable(player)) {
+        // 2. Legit Elytra Glide + Firework (NO setDeltaMovement fly hacks)
+        if (airborne && dist > 3.5 && hasElytraAvailable(player)) {
             if (!isWearingElytra(player)) {
                 swapChestArmor(client, true);
                 return;
             }
 
-            if (!player.isFallFlying() && player.getDeltaMovement().y < 0.0) {
+            if (!player.isFallFlying() && player.fallDistance > 0.6F) {
                 player.startFallFlying();
                 player.connection.send(new ServerboundPlayerCommandPacket(
                         player,
@@ -337,123 +297,79 @@ public final class CombatBot {
                 ));
             }
 
-            if (player.isFallFlying()) {
-                // Speed glide boost toward target
-                Vec3 dir = target.position().add(0, 1.0, 0).subtract(player.position()).normalize();
-                player.setDeltaMovement(dir.x * 1.35, dir.y * 0.85, dir.z * 1.35);
-
-                if (fireworkCooldown == 0 && selectItem(client, Items.FIREWORK_ROCKET)) {
-                    client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                    player.swing(InteractionHand.MAIN_HAND);
-                    fireworkCooldown = 18;
-                    return;
-                }
+            if (player.isFallFlying() && dist > 5.0 && fireworkCooldown == 0 && selectItem(client, Items.FIREWORK_ROCKET)) {
+                client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND);
+                fireworkCooldown = 25;
+                return;
             }
         }
 
-        // 3. Spear Lunge for extra speed when closing distance
-        if (dist > 3.2 && dist <= 8.5 && lungeCooldown == 0 && equipSpearOrTrident(client)) {
+        // 3. Legit Spear / Trident right-click (no artificial velocity boost)
+        if (dist > 3.2 && dist <= 7.0 && lungeCooldown == 0 && equipSpearOrTrident(client)) {
             client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-            Vec3 dir = target.position().subtract(player.position()).normalize();
-            player.setDeltaMovement(dir.x * 1.15, Math.max(player.getDeltaMovement().y, 0.48), dir.z * 1.15);
-            lungeCooldown = 20;
+            player.swing(InteractionHand.MAIN_HAND);
+            lungeCooldown = 25;
             return;
         }
 
-        // 4. Launch into the air using Wind Charge (or Jump if no Wind Charge)
-        if (player.onGround() && dist <= 9.0) {
+        // 4. Legit Wind Charge jump when on ground near enemy
+        if (player.onGround() && dist <= 6.5) {
+            if (isWearingElytra(player)) {
+                swapChestArmor(client, false);
+            }
+
             if (windChargeCooldown == 0 && selectItem(client, Items.WIND_CHARGE)) {
                 client.options.keyJump.setDown(true);
-                client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                BlockPos below = player.blockPosition().below();
+                Vec3 hitVec = Vec3.atCenterOf(below).add(0, 0.5, 0);
+                BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, below, false);
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
                 player.swing(InteractionHand.MAIN_HAND);
-                Vec3 dir = target.position().subtract(player.position()).normalize();
-                player.setDeltaMovement(dir.x * 0.65, 0.95, dir.z * 0.65);
-                windChargeCooldown = 14;
-                return;
+                windChargeCooldown = 18;
             } else {
-                client.options.keyJump.setDown(true);
+                client.options.keyJump.setDown(dist <= 4.0);
             }
         }
-    }
-
-    private static boolean isWearingElytra(LocalPlayer player) {
-        return player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA);
-    }
-
-    private static boolean hasElytraAvailable(LocalPlayer player) {
-        if (isWearingElytra(player)) return true;
-        return findInventorySlot(player, Items.ELYTRA) != -1;
     }
 
     /**
-     * Safely swaps between Elytra and Chestplate in Chest Armor Slot (slot 6) with cooldown to avoid Bad Packet kicks.
+     * Smart & Safe Pro Crystal Bot:
+     * 1. Enemy in a hole -> Pearl directly into their hole.
+     * 2. Same level / close -> Hit enemy first (Hit-Crystal combo) then place & pop crystal.
+     * 3. Safe Crystal -> Only places/detonates crystals that deal more damage to the enemy than to you.
+     * 4. Anchor -> Moves toward hole, places protective Obsidian, and detonates Anchor safely.
      */
-    private static void swapChestArmor(Minecraft client, boolean equipElytra) {
-        if (chestSwapCooldown > 0 || swappedSlotThisTick) {
-            return;
-        }
-
-        LocalPlayer player = client.player;
-        int slot = equipElytra ? findInventorySlot(player, Items.ELYTRA) : findBestChestplateSlot(player);
-        if (slot == -1) {
-            return;
-        }
-
-        if (slot < 9) {
-            // Single atomic SWAP packet between Chest slot (6) and Hotbar slot (0..8)
-            client.gameMode.handleInventoryMouseClick(
-                    player.inventoryMenu.containerId,
-                    6,
-                    slot,
-                    ClickType.SWAP,
-                    player
-            );
-            swappedSlotThisTick = true;
-            chestSwapCooldown = 6;
-        }
-    }
-
-    private static int findBestChestplateSlot(LocalPlayer player) {
-        Item[] chests = {
-            Items.NETHERITE_CHESTPLATE,
-            Items.DIAMOND_CHESTPLATE,
-            Items.IRON_CHESTPLATE,
-            Items.GOLDEN_CHESTPLATE,
-            Items.CHAINMAIL_CHESTPLATE,
-            Items.LEATHER_CHESTPLATE
-        };
-
-        for (Item chest : chests) {
-            int slot = findInventorySlot(player, chest);
-            if (slot != -1) {
-                return slot;
-            }
-        }
-        return -1;
-    }
-
     private static void tickCrystal(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         client.options.keyUse.setDown(false);
         double dist = player.distanceTo(target);
+        boolean enemyInHole = isEntityInHole(client, target);
 
-        // 1. Auto Pearl when far
-        if (TargetSettings.autoPearl && dist > 8.0 && pearlCooldown == 0 && selectItem(client, Items.ENDER_PEARL)) {
-            faceCharacterOnly(player, target);
-            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-            player.swing(InteractionHand.MAIN_HAND);
-            pearlCooldown = 40;
-            return;
+        // 1. If enemy is inside a hole (or far away), Pearl directly into their hole!
+        if (TargetSettings.autoPearl && pearlCooldown == 0) {
+            boolean shouldPearlIntoHole = enemyInHole && dist > 1.8 && dist <= 12.0;
+            boolean shouldPearlFar = dist > 8.5;
+
+            if ((shouldPearlIntoHole || shouldPearlFar) && selectItem(client, Items.ENDER_PEARL)) {
+                faceCharacterOnly(player, target);
+                client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND);
+                pearlCooldown = 35;
+                return;
+            }
         }
 
-        moveAndDodge(client, target, 2.2, true, false);
+        // Move into hole or stay at safe crystal spacing
+        moveAndDodge(client, target, enemyInHole ? 1.2 : 2.5, !enemyInHole, false);
 
-        // 2. Immediately explode any End Crystal near the target
-        EndCrystal crystal = findNearbyCrystal(client, target);
+        // 2. Detonate nearby SAFE End Crystal
+        EndCrystal crystal = findSafeCrystalToDetonate(client, target);
         if (crystal != null) {
             faceCharacterOnly(player, crystal);
             client.gameMode.attack(player, crystal);
             player.swing(InteractionHand.MAIN_HAND);
+            didHitBeforeCrystal = false;
             return;
         }
 
@@ -461,45 +377,88 @@ public final class CombatBot {
             return;
         }
 
-        boolean stuckToEnemy = dist <= 2.6 || player.horizontalCollision;
-
-        // 3. When stuck/close to enemy, prioritize Respawn Anchor
-        if (stuckToEnemy && TargetSettings.autoAnchor && tryUseAnchor(client, target)) {
+        // 3. Same level / close range -> Hit enemy first for knockback (Hit-Crystal combo!)
+        boolean sameLevelClose = Math.abs(player.getY() - target.getY()) <= 1.2 && dist <= 3.3;
+        if (sameLevelClose && !didHitBeforeCrystal && player.getAttackStrengthScale(0.0F) >= 0.85F) {
+            equipBestSword(client);
+            faceCharacterOnly(player, target);
+            client.gameMode.attack(player, target);
+            player.swing(InteractionHand.MAIN_HAND);
+            didHitBeforeCrystal = true;
+            hitCrystalTimer = 14;
+            actionDelay = 1;
             return;
         }
 
-        // 4. Place End Crystal on nearby Obsidian/Bedrock, or place Obsidian first
+        boolean stuckOrInHole = dist <= 2.5 || player.horizontalCollision || enemyInHole;
+
+        // 4. If stuck/in hole with enemy, use Safe Anchor + Protective Obsidian
+        if (stuckOrInHole && TargetSettings.autoAnchor && trySafeAnchorWithObsidian(client, target)) {
+            return;
+        }
+
+        // 5. Smart & Safe Crystal Placement (NO random obsidian spam)
         if (hasItemInHotbar(player, Items.END_CRYSTAL)) {
-            BlockPos basePos = findCrystalBase(client, target);
+            BlockPos basePos = findSmartCrystalBase(client, target);
             if (basePos != null) {
                 if (selectItem(client, Items.END_CRYSTAL)) {
                     placeOnTop(client, basePos);
                     actionDelay = 1;
                     return;
                 }
-            } else if (TargetSettings.autoObsidian && selectItem(client, Items.OBSIDIAN)) {
-                BlockPos obbySpot = findSpotForBlock(client, target);
-                if (obbySpot != null) {
-                    placeBlockAt(client, obbySpot);
-                    actionDelay = 2;
+            } else if (TargetSettings.autoObsidian && obsidianCooldown == 0 && selectItem(client, Items.OBSIDIAN)) {
+                BlockPos smartObbySpot = findSmartObsidianSpot(client, target);
+                if (smartObbySpot != null) {
+                    placeBlockAt(client, smartObbySpot);
+                    obsidianCooldown = 12; // Prevents placing obsidian randomly everywhere
+                    actionDelay = 1;
                     return;
                 }
             }
         }
 
-        // 5. Fallback Anchor check
-        if (TargetSettings.autoAnchor && tryUseAnchor(client, target)) {
+        // 6. Fallback Safe Anchor
+        if (TargetSettings.autoAnchor && trySafeAnchorWithObsidian(client, target)) {
             return;
         }
 
-        // 6. Fallback to CPVP sword attack if close
+        // 7. Fallback to Sword CPVP
         tickSword(client, target);
     }
 
-    private static boolean tryUseAnchor(Minecraft client, LivingEntity target) {
+    /**
+     * Checks if an entity is inside a 1x1 hole (surrounded on at least 3 of 4 horizontal sides).
+     */
+    private static boolean isEntityInHole(Minecraft client, LivingEntity entity) {
+        BlockPos feet = entity.blockPosition();
+        int solidSides = 0;
+
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            if (!client.level.getBlockState(feet.relative(dir)).isAir()) {
+                solidSides++;
+            }
+        }
+        return solidSides >= 3;
+    }
+
+    /**
+     * Anchors the enemy while placing a protective Obsidian block for safety / hole cover.
+     */
+    private static boolean trySafeAnchorWithObsidian(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         if (!hasItemInHotbar(player, Items.RESPAWN_ANCHOR) || !hasItemInHotbar(player, Items.GLOWSTONE)) {
             return false;
+        }
+
+        // Place protective obsidian between us and the enemy/anchor if exposed
+        if (TargetSettings.autoObsidian && obsidianCooldown == 0 && !isEntityInHole(client, player)) {
+            BlockPos safetyObby = findSafetyObsidianSpot(client, target);
+            if (safetyObby != null && selectItem(client, Items.OBSIDIAN)) {
+                placeBlockAt(client, safetyObby);
+                obsidianCooldown = 14;
+                actionDelay = 1;
+                return true;
+            }
         }
 
         BlockPos anchorPos = findNearbyAnchor(client, target);
@@ -532,8 +491,226 @@ public final class CombatBot {
     }
 
     /**
-     * Rotates ONLY the character body/head visually without touching the player's camera/screen.
+     * Finds a spot right next to the player's feet toward the enemy to act as a hole wall / blast shield.
      */
+    private static BlockPos findSafetyObsidianSpot(Minecraft client, LivingEntity target) {
+        LocalPlayer player = client.player;
+        Vec3 toTarget = target.position().subtract(player.position());
+        Direction facing = Direction.getNearest(toTarget.x, 0, toTarget.z);
+        BlockPos shieldPos = player.blockPosition().relative(facing);
+
+        if (shieldPos.equals(target.blockPosition())) {
+            return null;
+        }
+
+        if (client.level.getBlockState(shieldPos).isAir()
+                && hasAdjacentSolidBlock(client, shieldPos)
+                && client.level.getEntities(null, new AABB(shieldPos)).isEmpty()) {
+            return shieldPos;
+        }
+        return null;
+    }
+
+    /**
+     * Only detonates crystals that are SAFE (closer to target than to player, or above player's feet shield).
+     */
+    private static EndCrystal findSafeCrystalToDetonate(Minecraft client, LivingEntity target) {
+        LocalPlayer player = client.player;
+        AABB search = target.getBoundingBox().inflate(4.5);
+        List<EndCrystal> crystals = client.level.getEntitiesOfClass(EndCrystal.class, search);
+
+        for (EndCrystal crystal : crystals) {
+            if (player.distanceTo(crystal) > 4.5) continue;
+
+            double targetDist = target.distanceToSqr(crystal);
+            double selfDist = player.distanceToSqr(crystal);
+
+            // Safe if crystal is closer to enemy than to us, or we are at a safer/lower Y level
+            boolean safeForPlayer = targetDist <= selfDist + 1.5
+                    || crystal.getY() >= player.getY() + 0.8
+                    || player.getHealth() + player.getAbsorptionAmount() >= 14.0F;
+
+            if (safeForPlayer) {
+                return crystal;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finds the best existing Obsidian/Bedrock base that deals high damage to target and low damage to player.
+     */
+    private static BlockPos findSmartCrystalBase(Minecraft client, LivingEntity target) {
+        LocalPlayer player = client.player;
+        BlockPos targetPos = target.blockPosition();
+        BlockPos best = null;
+        double bestScore = -Double.MAX_VALUE;
+
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dy = -2; dy <= 0; dy++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    BlockPos pos = targetPos.offset(dx, dy, dz);
+                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 19.0) continue;
+
+                    BlockState state = client.level.getBlockState(pos);
+                    if (!state.is(Blocks.OBSIDIAN) && !state.is(Blocks.BEDROCK)) continue;
+
+                    BlockPos crystalPos = pos.above();
+                    if (!client.level.getBlockState(crystalPos).isAir()) continue;
+
+                    AABB crystalBox = new AABB(crystalPos).expandTowards(0, 1, 0);
+                    if (!client.level.getEntities(null, crystalBox).isEmpty()) continue;
+
+                    Vec3 crystalCenter = Vec3.atBottomCenterOf(crystalPos);
+                    double targetDist = target.distanceToSqr(crystalCenter);
+                    double selfDist = player.distanceToSqr(crystalCenter);
+
+                    // Skip unsafe bases right at our own feet unless target is equally close
+                    if (selfDist < 2.2 && targetDist > selfDist) continue;
+
+                    double score = (selfDist * 0.7) - targetDist;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = pos;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Places ONE smart Obsidian block at target's feet level (y - 1) on the side away from the player.
+     */
+    private static BlockPos findSmartObsidianSpot(Minecraft client, LivingEntity target) {
+        LocalPlayer player = client.player;
+        BlockPos targetFeet = target.blockPosition();
+        BlockPos best = null;
+        double bestScore = -Double.MAX_VALUE;
+
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            // Place at target's floor level (targetFeet.below().relative(dir)) so the crystal sits at target's feet
+            BlockPos baseSpot = targetFeet.below().relative(dir);
+            BlockPos crystalSpace = baseSpot.above();
+
+            if (player.distanceToSqr(Vec3.atCenterOf(baseSpot)) > 18.0) continue;
+            if (!client.level.getBlockState(baseSpot).isAir()) continue;
+            if (!client.level.getBlockState(crystalSpace).isAir()) continue;
+            if (!hasAdjacentSolidBlock(client, baseSpot)) continue;
+
+            if (!client.level.getEntities(null, new AABB(baseSpot)).isEmpty()) continue;
+            if (!client.level.getEntities(null, new AABB(crystalSpace)).isEmpty()) continue;
+
+            double targetDist = target.distanceToSqr(Vec3.atCenterOf(crystalSpace));
+            double selfDist = player.distanceToSqr(Vec3.atCenterOf(crystalSpace));
+            if (selfDist < 2.2) continue;
+
+            double score = selfDist - targetDist;
+            if (score > bestScore) {
+                bestScore = score;
+                best = baseSpot;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isTargetInWeb(Minecraft client, LivingEntity target) {
+        BlockPos pos = target.blockPosition();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (client.level.getBlockState(pos.offset(dx, dy, dz)).is(Blocks.COBWEB)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean tryPlaceSingleWeb(Minecraft client, LivingEntity target) {
+        BlockPos targetFeet = target.blockPosition();
+
+        if (!client.level.getBlockState(targetFeet).isAir()) {
+            return false;
+        }
+        if (client.level.getBlockState(targetFeet.below()).isAir()) {
+            return false;
+        }
+        if (!selectItem(client, Items.COBWEB)) {
+            return false;
+        }
+
+        placeOnTop(client, targetFeet.below());
+        webCooldown = 70;
+        actionDelay = 2;
+        return true;
+    }
+
+    private static boolean hasGoldenApple(LocalPlayer player) {
+        return hasItemInHotbar(player, Items.ENCHANTED_GOLDEN_APPLE)
+                || hasItemInHotbar(player, Items.GOLDEN_APPLE);
+    }
+
+    private static boolean equipGoldenApple(Minecraft client) {
+        if (selectItem(client, Items.ENCHANTED_GOLDEN_APPLE)) {
+            return true;
+        }
+        return selectItem(client, Items.GOLDEN_APPLE);
+    }
+
+    private static boolean isWearingElytra(LocalPlayer player) {
+        return player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA);
+    }
+
+    private static boolean hasElytraAvailable(LocalPlayer player) {
+        if (isWearingElytra(player)) return true;
+        return findInventorySlot(player, Items.ELYTRA) != -1;
+    }
+
+    private static void swapChestArmor(Minecraft client, boolean equipElytra) {
+        if (chestSwapCooldown > 0 || swappedSlotThisTick) {
+            return;
+        }
+
+        LocalPlayer player = client.player;
+        int slot = equipElytra ? findInventorySlot(player, Items.ELYTRA) : findBestChestplateSlot(player);
+        if (slot == -1) {
+            return;
+        }
+
+        if (slot < 9) {
+            client.gameMode.handleInventoryMouseClick(
+                    player.inventoryMenu.containerId,
+                    6,
+                    slot,
+                    ClickType.SWAP,
+                    player
+            );
+            swappedSlotThisTick = true;
+            chestSwapCooldown = 6;
+        }
+    }
+
+    private static int findBestChestplateSlot(LocalPlayer player) {
+        Item[] chests = {
+            Items.NETHERITE_CHESTPLATE,
+            Items.DIAMOND_CHESTPLATE,
+            Items.IRON_CHESTPLATE,
+            Items.GOLDEN_CHESTPLATE,
+            Items.CHAINMAIL_CHESTPLATE,
+            Items.LEATHER_CHESTPLATE
+        };
+
+        for (Item chest : chests) {
+            int slot = findInventorySlot(player, chest);
+            if (slot != -1) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
     private static void faceCharacterOnly(LocalPlayer player, Entity target) {
         faceCharacterPos(player, new Vec3(target.getX(), target.getEyeY() - 0.2, target.getZ()));
     }
@@ -577,9 +754,6 @@ public final class CombatBot {
         client.options.keyJump.setDown(player.horizontalCollision && player.onGround());
     }
 
-    /**
-     * Moves and dodges relative to the player's current camera angle so the screen never has to rotate.
-     */
     private static void moveAndDodge(
             Minecraft client,
             LivingEntity target,
@@ -619,71 +793,6 @@ public final class CombatBot {
         client.options.keyJump.setDown(shouldJump);
     }
 
-    private static EndCrystal findNearbyCrystal(Minecraft client, LivingEntity target) {
-        LocalPlayer player = client.player;
-        AABB search = target.getBoundingBox().inflate(4.5);
-        List<EndCrystal> crystals = client.level.getEntitiesOfClass(EndCrystal.class, search);
-
-        for (EndCrystal crystal : crystals) {
-            if (player.distanceTo(crystal) <= 4.5) {
-                return crystal;
-            }
-        }
-        return null;
-    }
-
-    private static BlockPos findCrystalBase(Minecraft client, LivingEntity target) {
-        LocalPlayer player = client.player;
-        BlockPos targetPos = target.blockPosition();
-        BlockPos best = null;
-        double bestDist = Double.MAX_VALUE;
-
-        for (int dx = -2; dx <= 2; dx++) {
-            for (int dy = -2; dy <= 1; dy++) {
-                for (int dz = -2; dz <= 2; dz++) {
-                    BlockPos pos = targetPos.offset(dx, dy, dz);
-                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 20.0) continue;
-
-                    BlockState state = client.level.getBlockState(pos);
-                    if (!state.is(Blocks.OBSIDIAN) && !state.is(Blocks.BEDROCK)) continue;
-
-                    BlockPos above = pos.above();
-                    if (!client.level.getBlockState(above).isAir()) continue;
-
-                    AABB crystalBox = new AABB(above).expandTowards(0, 1, 0);
-                    if (!client.level.getEntities(null, crystalBox).isEmpty()) continue;
-
-                    double d = target.distanceToSqr(Vec3.atCenterOf(above));
-                    if (d < bestDist) {
-                        bestDist = d;
-                        best = pos;
-                    }
-                }
-            }
-        }
-        return best;
-    }
-
-    private static BlockPos findSpotForBlock(Minecraft client, LivingEntity target) {
-        LocalPlayer player = client.player;
-        BlockPos targetPos = target.blockPosition();
-
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
-            BlockPos pos = targetPos.relative(dir);
-            if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 18.0) continue;
-
-            if (client.level.getBlockState(pos).isAir()
-                    && client.level.getBlockState(pos.above()).isAir()
-                    && hasAdjacentSolidBlock(client, pos)) {
-                AABB box = new AABB(pos);
-                if (client.level.getEntities(null, box).isEmpty()) {
-                    return pos;
-                }
-            }
-        }
-        return null;
-    }
-
     private static BlockPos findAnchorPlacementSpot(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         BlockPos targetPos = target.blockPosition();
@@ -701,7 +810,7 @@ public final class CombatBot {
         };
 
         for (BlockPos pos : candidates) {
-            if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 20.0) continue;
+            if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 19.0) continue;
             if (!client.level.getBlockState(pos).isAir()) continue;
             if (!hasAdjacentSolidBlock(client, pos)) continue;
 
@@ -749,7 +858,7 @@ public final class CombatBot {
             for (int dy = -1; dy <= 2; dy++) {
                 for (int dz = -2; dz <= 2; dz++) {
                     BlockPos pos = targetPos.offset(dx, dy, dz);
-                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) <= 20.0
+                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) <= 19.0
                             && client.level.getBlockState(pos).is(Blocks.RESPAWN_ANCHOR)) {
                         return pos;
                     }
@@ -778,9 +887,6 @@ public final class CombatBot {
         return false;
     }
 
-    /**
-     * Clean vanilla slot selection (no duplicate ServerboundSetCarriedItemPacket to avoid Bad Packet kicks).
-     */
     private static boolean selectItem(Minecraft client, Item item) {
         LocalPlayer player = client.player;
         if (player.getMainHandItem().is(item)) {
@@ -843,4 +949,4 @@ public final class CombatBot {
         }
         return false;
     }
-}
+            }
