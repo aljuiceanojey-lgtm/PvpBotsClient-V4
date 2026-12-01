@@ -225,7 +225,7 @@ public class CombatBot {
     }
 
     // =========================================================
-    // 3. AUTO MACE BOT (High Altitude Elytra Climb -> Chestplate Dive Smash)
+    // 3. AUTO MACE BOT (High Altitude Elytra Climb -> Guaranteed Dive Smash)
     // =========================================================
     private static void tickMace(Minecraft client, LocalPlayer player, LivingEntity target) {
         int maceSlot = findHotbarItem(player, Items.MACE);
@@ -235,9 +235,6 @@ public class CombatBot {
         boolean hasElytra = isWearingElytra(player) || findInventorySlot(player, Items.ELYTRA) != -1;
 
         double distSq = player.distanceToSqr(target);
-        double dx = target.getX() - player.getX();
-        double dz = target.getZ() - player.getZ();
-        double horizDist = Math.sqrt(dx * dx + dz * dz);
         double heightAboveTarget = player.getY() - target.getY();
         double dy = player.getDeltaMovement().y;
 
@@ -253,12 +250,12 @@ public class CombatBot {
 
             moveAggressiveToward(client, player, target, 1.5);
 
-            // Launch into the air with Wind Charge straight down
+            // Launch high into the air with Wind Charge straight down
             if (windChargeSlot != -1 && windChargeCooldown == 0 && distSq <= 900.0) {
                 selectSlot(player, windChargeSlot);
                 player.jumpFromGround();
                 useItemWithCustomRotationSilent(client, player, player.getYRot(), 90.0F);
-                windChargeCooldown = 14;
+                windChargeCooldown = 12;
                 macePhase = 1;
                 return;
             }
@@ -290,19 +287,20 @@ public class CombatBot {
             macePhase = 1;
         }
 
-        // Switch from CLIMBING_HIGH (1) to DIVING_SMASH (2) once high above target or rockets used
-        boolean reachedHighAltitude = heightAboveTarget >= 14.0;
-        boolean finishedRocketClimb = maceRocketsUsed >= 2 && maceAirTicks >= 16;
+        // Switch from CLIMBING_HIGH (1) to DIVING_SMASH (2) once high above target (>= 15 blocks)
+        // or after using climb rockets, or after 22 air ticks so we NEVER get stuck in the air!
+        boolean reachedHighPeak = heightAboveTarget >= 15.0;
+        boolean finishedRocketClimb = maceRocketsUsed >= 2 && maceAirTicks >= 14;
         boolean noElytraGear = !hasElytra || fireworkSlot == -1;
-        boolean airSafetyTimeout = maceAirTicks >= 30;
+        boolean airSafetyTimeout = maceAirTicks >= 22;
 
-        if (macePhase == 1 && (reachedHighAltitude || finishedRocketClimb || (noElytraGear && dy < -0.1 && maceAirTicks >= 6) || airSafetyTimeout)) {
+        if (macePhase == 1 && (reachedHighPeak || finishedRocketClimb || (noElytraGear && dy < -0.08 && maceAirTicks >= 6) || airSafetyTimeout)) {
             macePhase = 2;
         }
 
         // ---------------- PHASE 1: CLIMBING HIGH WITH ELYTRA + FIREWORK ----------------
         if (macePhase == 1) {
-            moveAggressiveToward(client, player, target, 0.0);
+            moveDirectlyTowardInAir(client, player, target);
 
             // 1. Equip Elytra as soon as we leave the ground
             if (!isWearingElytra(player) && armorSwapCooldown == 0) {
@@ -310,50 +308,44 @@ public class CombatBot {
                 armorSwapCooldown = 2;
             }
 
-            // 2. Tap jump cleanly in mid-air to open Elytra wings (never hold forever)
-            if (isWearingElytra(player) && (maceAirTicks == 2 || maceAirTicks == 4 || (maceAirTicks == 6 && dy < 0.0))) {
+            // 2. Tap jump cleanly for 1 tick in mid-air to open Elytra wings
+            if (isWearingElytra(player) && (maceAirTicks == 2 || maceAirTicks == 5)) {
                 client.options.keyJump.setDown(true);
             } else {
                 client.options.keyJump.setDown(false);
             }
 
-            // 3. Fire Firework Rocket steeply UPWARD (-75 / -55 pitch) toward target to climb high
+            // 3. Fire Firework Rocket steeply UPWARD (-76 pitch) toward target to climb very high
             if (isWearingElytra(player) && fireworkSlot != -1 && fireworkCooldown == 0 && maceAirTicks >= 3 && maceRocketsUsed < 2) {
                 selectSlot(player, fireworkSlot);
                 float[] rotsToTarget = getRotationsTo(player, target.position());
-                float climbPitch = heightAboveTarget < 8.0 ? -75.0F : -55.0F;
+                float climbPitch = heightAboveTarget < 10.0 ? -76.0F : -58.0F;
                 useItemWithCustomRotationSilent(client, player, rotsToTarget[0], climbPitch);
                 maceRocketsUsed++;
-                fireworkCooldown = 10;
+                fireworkCooldown = 8;
                 return;
             }
 
-            // 4. Optional Spear lunge while climbing
-            if (spearSlot != -1 && fireworkCooldown > 0 && maceAirTicks == 7) {
+            // 4. Optional Spear lunge upward while climbing
+            if (spearSlot != -1 && fireworkCooldown > 0 && maceAirTicks == 6) {
                 selectSlot(player, spearSlot);
-                useItemAtTargetSilent(client, player, target.position().add(0, 6.0, 0));
+                useItemAtTargetSilent(client, player, target.position().add(0, 8.0, 0));
             }
             return;
         }
 
-        // ---------------- PHASE 2: DIVING DOWN & MACE SMASH ----------------
+        // ---------------- PHASE 2: HIGH DIVE & MACE SMASH (0% Air Stuck) ----------------
         client.options.keyJump.setDown(false);
-        moveAggressiveToward(client, player, target, 0.0);
+        moveDirectlyTowardInAir(client, player, target);
 
-        // If still horizontally far while high up, glide over the target first
-        if (horizDist > 6.0 && heightAboveTarget > 9.0 && isWearingElytra(player)) {
-            if (maceSlot != -1) selectSlot(player, maceSlot);
-            return;
-        }
-
-        // Once above/near the target, IMMEDIATELY swap Elytra -> Chestplate!
-        // This cancels Elytra glide in mid-air so we never get stuck floating and drop straight down
+        // Immediately cancel Elytra flight by swapping back to Chestplate (or unequipping Elytra)
+        // so the player drops straight down onto the enemy at full gravity!
         if (isWearingElytra(player) && armorSwapCooldown == 0) {
-            swapChestArmor(client, player, false);
+            forceCancelElytraAndEquipChestplate(client, player);
             armorSwapCooldown = 2;
         }
 
-        // Hold the Mace while falling
+        // Hold the Mace while falling (do not swing early out of range)
         if (maceSlot != -1) {
             selectSlot(player, maceSlot);
         } else if (spearSlot != -1) {
@@ -362,10 +354,10 @@ public class CombatBot {
             equipBestSword(player);
         }
 
-        // Smash the target right before landing
-        if (distSq <= 21.0 && attackCooldown == 0) {
+        // Execute the falling Mace Smash right as we reach the target
+        if (distSq <= 22.0 && attackCooldown == 0) {
             attackEntity(client, player, target);
-            attackCooldown = 3;
+            attackCooldown = 4;
         }
     }
 
@@ -385,8 +377,8 @@ public class CombatBot {
 
         // 1. SAFE AUTO PEARL: Finds a clear arc/path and never pearls into the floor or walls
         if (TargetSettings.autoPearl && pearlCooldown == 0) {
-            boolean shouldPearlIntoHole = enemyInHole && distSq > 4.0 && distSq <= 900.0;
-            boolean shouldPearlCloseGap = distSq > 49.0 && distSq <= 1600.0;
+            boolean shouldPearlIntoHole = enemyInHole && distSq > 6.25 && distSq <= 900.0;
+            boolean shouldPearlCloseGap = distSq > 42.0 && distSq <= 1600.0;
 
             if (shouldPearlIntoHole || shouldPearlCloseGap) {
                 int pearlSlot = findHotbarItem(player, Items.ENDER_PEARL);
@@ -395,10 +387,10 @@ public class CombatBot {
                     if (safePearlRots != null) {
                         selectSlot(player, pearlSlot);
                         useItemWithCustomRotationSilent(client, player, safePearlRots[0], safePearlRots[1]);
-                        pearlCooldown = 35;
+                        pearlCooldown = 32;
                         return;
                     } else {
-                        // Path is blocked right now: walk around the obstacle to find an opening
+                        // Obstacle directly in front: strafe around it to find a clear pearl line
                         moveAroundObstacleToward(client, player, level, target);
                     }
                 }
@@ -454,7 +446,7 @@ public class CombatBot {
                     BlockPos obbyPos = findSmartObsidianSpot(level, player, target);
                     if (obbyPos != null) {
                         placeBlockAt(client, player, obbySlot, obbyPos);
-                        obsidianCooldown = 10;
+                        obsidianCooldown = 8;
                         return;
                     }
                 }
@@ -466,7 +458,7 @@ public class CombatBot {
     }
 
     // =========================================================
-    // SAFE PEARL TRAJECTORY & PATH FINDER
+    // SAFE PEARL TRAJECTORY & PATH FINDER (Never Pearls Into Ground)
     // =========================================================
     private static float[] findSafePearlRotation(Level level, LocalPlayer player, LivingEntity target, boolean enemyInHole) {
         Vec3 targetCenter = enemyInHole
@@ -476,12 +468,12 @@ public class CombatBot {
         float[] baseRots = getRotationsTo(player, targetCenter);
         float baseYaw = baseRots[0];
 
-        // Candidate yaw offsets (straight first, then slight left/right openings around obstacles)
-        float[] yawOffsets = {0.0F, -7.0F, 7.0F, -14.0F, 14.0F, -22.0F, 22.0F, -32.0F, 32.0F};
-        // Candidate upward pitches (never positive/downward so it NEVER pearls into the ground!)
+        // Check straight ahead first, then left/right angles to curve around obstacles
+        float[] yawOffsets = {0.0F, -6.0F, 6.0F, -12.0F, 12.0F, -20.0F, 20.0F, -30.0F, 30.0F};
+        // Only upward/arc pitches (-10 to -58 degrees) so it NEVER throws a pearl down into the floor
         float[] pitches = enemyInHole
-            ? new float[]{-28.0F, -35.0F, -42.0F, -22.0F, -48.0F, -16.0F, -55.0F}
-            : new float[]{-14.0F, -20.0F, -26.0F, -10.0F, -32.0F, -6.0F, -38.0F, -45.0F};
+            ? new float[]{-26.0F, -32.0F, -38.0F, -44.0F, -20.0F, -50.0F, -15.0F, -56.0F}
+            : new float[]{-12.0F, -18.0F, -24.0F, -30.0F, -8.0F, -36.0F, -42.0F, -48.0F};
 
         float[] bestRots = null;
         double bestScore = Double.MAX_VALUE;
@@ -511,32 +503,39 @@ public class CombatBot {
         double vy = -Math.sin(pitchRad) * 1.5;
         double vz = Math.cos(yawRad) * Math.cos(pitchRad) * 1.5;
 
-        Vec3 pos = player.getEyePosition();
+        Vec3 startEye = player.getEyePosition();
+        Vec3 pos = startEye;
         Vec3 lastSafePos = pos;
 
-        for (int tick = 0; tick < 45; tick++) {
+        for (int tick = 0; tick < 50; tick++) {
             for (int step = 1; step <= 4; step++) {
                 double frac = step / 4.0;
                 Vec3 sample = pos.add(vx * frac, vy * frac, vz * frac);
                 BlockPos sampleBlock = BlockPos.containing(sample.x, sample.y, sample.z);
 
+                // Ignore the block our own head is inside on tick 0
+                if (tick == 0 && sampleBlock.equals(BlockPos.containing(startEye))) {
+                    continue;
+                }
+
                 if (!isPassableForPearl(level, sampleBlock)) {
-                    // Reject immediately if it hits a block/ground near the player (< 3.8 blocks away)
-                    if (tick < 3 || sample.distanceToSqr(player.position()) < 14.5) {
+                    // Reject any trajectory that hits the ground or wall near the player (< 4.2 blocks away)
+                    if (tick <= 3 || sample.distanceToSqr(startEye) < 17.6) {
                         return -1.0;
                     }
 
                     double distSqToTarget = lastSafePos.distanceToSqr(targetCenter);
                     double yDiff = Math.abs(lastSafePos.y - targetCenter.y);
                     BlockPos landingBlock = BlockPos.containing(lastSafePos.x, lastSafePos.y, lastSafePos.z);
-                    if (distSqToTarget <= 7.5 && yDiff <= 2.5 && isSafePearlLanding(level, landingBlock)) {
+                    if (distSqToTarget <= 7.0 && yDiff <= 2.5 && isSafePearlLanding(level, landingBlock)) {
                         return distSqToTarget;
                     }
                     return -1.0;
                 }
 
+                // Direct air pass through the target's space
                 double distSqToTargetBody = sample.distanceToSqr(targetCenter.add(0, 0.6, 0));
-                if (tick >= 2 && distSqToTargetBody <= 1.6 && isSafePearlLanding(level, sampleBlock)) {
+                if (tick >= 3 && distSqToTargetBody <= 1.5 && isSafePearlLanding(level, sampleBlock)) {
                     return distSqToTargetBody;
                 }
 
@@ -554,14 +553,14 @@ public class CombatBot {
 
     private static boolean isPassableForPearl(Level level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
-        return state.isAir() || state.canBeReplaced();
+        return state.isAir() || state.getCollisionShape(level, pos).isEmpty();
     }
 
     private static boolean isSafePearlLanding(Level level, BlockPos feetPos) {
         BlockState feet = level.getBlockState(feetPos);
         BlockState head = level.getBlockState(feetPos.above());
         if (feet.is(Blocks.LAVA) || head.is(Blocks.LAVA)) return false;
-        return (feet.isAir() || feet.canBeReplaced()) && (head.isAir() || head.canBeReplaced());
+        return isPassableForPearl(level, feetPos) && isPassableForPearl(level, feetPos.above());
     }
 
     private static void moveAroundObstacleToward(Minecraft client, LocalPlayer player, Level level, LivingEntity target) {
@@ -869,6 +868,24 @@ public class CombatBot {
         return player.inventoryMenu.getSlot(6).getItem().is(Items.ELYTRA);
     }
 
+    private static void forceCancelElytraAndEquipChestplate(Minecraft client, LocalPlayer player) {
+        if (client.gameMode == null) return;
+        // First try to swap with any Chestplate in inventory
+        swapChestArmor(client, player, false);
+
+        // If still wearing Elytra (meaning player has no Chestplate in inventory),
+        // quick-move Elytra out of armor slot 6 so glide is 100% cancelled and we never float in the air!
+        if (isWearingElytra(player)) {
+            client.gameMode.handleInventoryMouseClick(
+                player.inventoryMenu.containerId,
+                6,
+                0,
+                ClickType.QUICK_MOVE,
+                player
+            );
+        }
+    }
+
     private static void swapChestArmor(Minecraft client, LocalPlayer player, boolean equipElytra) {
         if (client.gameMode == null) return;
         int bestSlot = -1;
@@ -997,6 +1014,10 @@ public class CombatBot {
     // =========================================================
     // MOVEMENT HELPERS (Screen Never Rotates)
     // =========================================================
+    private static void moveDirectlyTowardInAir(Minecraft client, LocalPlayer player, LivingEntity target) {
+        applyDirectionalMovement(client, player, target.position(), 1.0, 0.0);
+    }
+
     private static void moveAggressiveToward(Minecraft client, LocalPlayer player, LivingEntity target, double stopDistance) {
         if (--strafeTimer <= 0) {
             strafeTimer = 10 + (int) (Math.random() * 10);
@@ -1064,4 +1085,4 @@ public class CombatBot {
             isEatingGap = false;
         }
     }
-            }
+    }
