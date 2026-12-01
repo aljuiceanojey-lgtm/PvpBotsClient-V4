@@ -1,6 +1,6 @@
 package com.probot;
 
-public final class CombatMode {
+public class CombatMode {
     public enum Mode {
         OFF,
         CRYSTAL,
@@ -8,32 +8,33 @@ public final class CombatMode {
         MACE
     }
 
-    private static Mode current = Mode.OFF;
+    public static Mode CURRENT = Mode.OFF;
 
-    public static Mode get() {
-        return current;
+    public static boolean isEnabled() {
+        return CURRENT != Mode.OFF;
+    }
+
+    public static boolean isCrystalMode() {
+        return CURRENT == Mode.CRYSTAL;
+    }
+
+    public static boolean isSwordMode() {
+        return CURRENT == Mode.SWORD;
+    }
+
+    public static boolean isMaceMode() {
+        return CURRENT == Mode.MACE;
     }
 
     public static void toggleCrystal() {
-        current = current == Mode.CRYSTAL ? Mode.OFF : Mode.CRYSTAL;
-        if (current == Mode.OFF) {
-            CombatBot.stopMoving();
-        }
+        CURRENT = (CURRENT == Mode.CRYSTAL) ? Mode.OFF : Mode.CRYSTAL;
     }
 
     public static void toggleSword() {
-        current = current == Mode.SWORD ? Mode.OFF : Mode.SWORD;
-        if (current == Mode.OFF) {
-            CombatBot.stopMoving();
-        }
+        CURRENT = (CURRENT == Mode.SWORD) ? Mode.OFF : Mode.SWORD;
     }
 
     public static void toggleMace() {
-        current = current == Mode.MACE ? Mode.OFF : Mode.MACE;
-        if (current == Mode.OFF) {
-            CombatBot.stopMoving();
-        }
+        CURRENT = (CURRENT == Mode.MACE) ? Mode.OFF : Mode.MACE;
     }
-
-    private CombatMode() {}
 }
