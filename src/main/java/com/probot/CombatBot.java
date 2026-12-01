@@ -8,11 +8,8 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
-import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
@@ -42,7 +39,7 @@ public final class CombatBot {
     // Prevents multiple slot/inventory packets in the same tick ("Bad packet" fix)
     private static boolean swappedSlotThisTick = false;
 
-    // Hit-Crystal combo state (hit enemy first, then place crystal)
+    // Hit-Crystal combo state
     private static boolean didHitBeforeCrystal = false;
     private static int hitCrystalTimer = 0;
 
@@ -94,7 +91,7 @@ public final class CombatBot {
             }
         }
 
-        // 1. Always run Auto Totem with configurable delay (1ms / 1s / 2s)
+        // 1. Auto Totem with configurable delay (1ms / 1s / 2s)
         if (tickAutoTotem(client)) {
             return;
         }
@@ -196,11 +193,6 @@ public final class CombatBot {
         return false;
     }
 
-    /**
-     * Pro CPVP Bot:
-     * - Low HP: Web enemy (1 web) -> Run away -> Eat Golden Apple
-     * - Normal HP: Place 1 Cobweb if enemy isn't webbed -> Dodge strafe + Jump Crits
-     */
     private static void tickSword(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         double dist = player.distanceTo(target);
@@ -242,7 +234,7 @@ public final class CombatBot {
         moveAndDodge(client, target, 2.3, true, true);
 
         if (dist <= 3.7) {
-            boolean isCritFalling = !player.onGround() && player.fallDistance > 0.06F;
+            boolean isCritFalling = !player.onGround() && player.getDeltaMovement().y < -0.08;
             float cooldown = player.getAttackStrengthScale(0.0F);
 
             if ((isCritFalling && cooldown >= 0.82F) || cooldown >= 0.95F) {
@@ -254,7 +246,7 @@ public final class CombatBot {
 
     /**
      * 100% LEGIT Auto Mace Bot (No velocity/fly hacks!):
-     * - Uses natural Wind Charge jump or Firework glide
+     * - Uses natural Wind Charge jump or Elytra + Firework
      * - Auto swaps Elytra -> Chestplate + Mace right before landing the smash
      */
     private static void tickMace(Minecraft client, LivingEntity target) {
@@ -263,13 +255,13 @@ public final class CombatBot {
 
         double dist = player.distanceTo(target);
         boolean airborne = !player.onGround();
-        boolean fallingReady = airborne && player.fallDistance > 1.25F;
+        boolean fallingReady = airborne && player.getDeltaMovement().y < -0.16;
 
         faceCharacterOnly(player, target);
         moveAndDodge(client, target, 1.6, true, false);
 
         // 1. Legit Mid-Air Mace Smash: Swap back to Chestplate + Mace right before hitting enemy
-        if ((fallingReady || player.isFallFlying()) && dist <= 4.2 && maceSwingCooldown == 0) {
+        if (fallingReady && dist <= 4.2 && maceSwingCooldown == 0) {
             if (isWearingElytra(player)) {
                 swapChestArmor(client, false);
             }
@@ -282,22 +274,19 @@ public final class CombatBot {
             }
         }
 
-        // 2. Legit Elytra Glide + Firework (NO setDeltaMovement fly hacks)
+        // 2. Legit Elytra equip + natural jump-glide + Firework
         if (airborne && dist > 3.5 && hasElytraAvailable(player)) {
             if (!isWearingElytra(player)) {
                 swapChestArmor(client, true);
                 return;
             }
 
-            if (!player.isFallFlying() && player.fallDistance > 0.6F) {
-                player.startFallFlying();
-                player.connection.send(new ServerboundPlayerCommandPacket(
-                        player,
-                        ServerboundPlayerCommandPacket.Action.START_FALL_FLYING
-                ));
+            // Tap jump in mid-air so vanilla client activates Elytra glide naturally
+            if (player.getDeltaMovement().y < -0.08) {
+                client.options.keyJump.setDown(player.tickCount % 2 == 0);
             }
 
-            if (player.isFallFlying() && dist > 5.0 && fireworkCooldown == 0 && selectItem(client, Items.FIREWORK_ROCKET)) {
+            if (dist > 5.0 && fireworkCooldown == 0 && selectItem(client, Items.FIREWORK_ROCKET)) {
                 client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                 player.swing(InteractionHand.MAIN_HAND);
                 fireworkCooldown = 25;
@@ -305,7 +294,7 @@ public final class CombatBot {
             }
         }
 
-        // 3. Legit Spear / Trident right-click (no artificial velocity boost)
+        // 3. Legit Spear / Trident right-click
         if (dist > 3.2 && dist <= 7.0 && lungeCooldown == 0 && equipSpearOrTrident(client)) {
             client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
             player.swing(InteractionHand.MAIN_HAND);
@@ -346,7 +335,7 @@ public final class CombatBot {
         double dist = player.distanceTo(target);
         boolean enemyInHole = isEntityInHole(client, target);
 
-        // 1. If enemy is inside a hole (or far away), Pearl directly into their hole!
+        // 1. If enemy is inside a hole (or far away), Pearl directly into their hole
         if (TargetSettings.autoPearl && pearlCooldown == 0) {
             boolean shouldPearlIntoHole = enemyInHole && dist > 1.8 && dist <= 12.0;
             boolean shouldPearlFar = dist > 8.5;
@@ -360,7 +349,6 @@ public final class CombatBot {
             }
         }
 
-        // Move into hole or stay at safe crystal spacing
         moveAndDodge(client, target, enemyInHole ? 1.2 : 2.5, !enemyInHole, false);
 
         // 2. Detonate nearby SAFE End Crystal
@@ -377,7 +365,7 @@ public final class CombatBot {
             return;
         }
 
-        // 3. Same level / close range -> Hit enemy first for knockback (Hit-Crystal combo!)
+        // 3. Same level / close range -> Hit enemy first for knockback (Hit-Crystal combo)
         boolean sameLevelClose = Math.abs(player.getY() - target.getY()) <= 1.2 && dist <= 3.3;
         if (sameLevelClose && !didHitBeforeCrystal && player.getAttackStrengthScale(0.0F) >= 0.85F) {
             equipBestSword(client);
@@ -410,7 +398,7 @@ public final class CombatBot {
                 BlockPos smartObbySpot = findSmartObsidianSpot(client, target);
                 if (smartObbySpot != null) {
                     placeBlockAt(client, smartObbySpot);
-                    obsidianCooldown = 12; // Prevents placing obsidian randomly everywhere
+                    obsidianCooldown = 12;
                     actionDelay = 1;
                     return;
                 }
@@ -426,9 +414,6 @@ public final class CombatBot {
         tickSword(client, target);
     }
 
-    /**
-     * Checks if an entity is inside a 1x1 hole (surrounded on at least 3 of 4 horizontal sides).
-     */
     private static boolean isEntityInHole(Minecraft client, LivingEntity entity) {
         BlockPos feet = entity.blockPosition();
         int solidSides = 0;
@@ -441,16 +426,12 @@ public final class CombatBot {
         return solidSides >= 3;
     }
 
-    /**
-     * Anchors the enemy while placing a protective Obsidian block for safety / hole cover.
-     */
     private static boolean trySafeAnchorWithObsidian(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         if (!hasItemInHotbar(player, Items.RESPAWN_ANCHOR) || !hasItemInHotbar(player, Items.GLOWSTONE)) {
             return false;
         }
 
-        // Place protective obsidian between us and the enemy/anchor if exposed
         if (TargetSettings.autoObsidian && obsidianCooldown == 0 && !isEntityInHole(client, player)) {
             BlockPos safetyObby = findSafetyObsidianSpot(client, target);
             if (safetyObby != null && selectItem(client, Items.OBSIDIAN)) {
@@ -490,30 +471,28 @@ public final class CombatBot {
         return false;
     }
 
-    /**
-     * Finds a spot right next to the player's feet toward the enemy to act as a hole wall / blast shield.
-     */
     private static BlockPos findSafetyObsidianSpot(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
-        Vec3 toTarget = target.position().subtract(player.position());
-        Direction facing = Direction.getNearest(toTarget.x, 0, toTarget.z);
-        BlockPos shieldPos = player.blockPosition().relative(facing);
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
 
-        if (shieldPos.equals(target.blockPosition())) {
-            return null;
-        }
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            BlockPos candidate = player.blockPosition().relative(dir);
+            if (candidate.equals(target.blockPosition())) continue;
 
-        if (client.level.getBlockState(shieldPos).isAir()
-                && hasAdjacentSolidBlock(client, shieldPos)
-                && client.level.getEntities(null, new AABB(shieldPos)).isEmpty()) {
-            return shieldPos;
+            if (client.level.getBlockState(candidate).isAir()
+                    && hasAdjacentSolidBlock(client, candidate)
+                    && client.level.getEntities(null, new AABB(candidate)).isEmpty()) {
+                double d = target.distanceToSqr(Vec3.atCenterOf(candidate));
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = candidate;
+                }
+            }
         }
-        return null;
+        return best;
     }
 
-    /**
-     * Only detonates crystals that are SAFE (closer to target than to player, or above player's feet shield).
-     */
     private static EndCrystal findSafeCrystalToDetonate(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         AABB search = target.getBoundingBox().inflate(4.5);
@@ -525,7 +504,6 @@ public final class CombatBot {
             double targetDist = target.distanceToSqr(crystal);
             double selfDist = player.distanceToSqr(crystal);
 
-            // Safe if crystal is closer to enemy than to us, or we are at a safer/lower Y level
             boolean safeForPlayer = targetDist <= selfDist + 1.5
                     || crystal.getY() >= player.getY() + 0.8
                     || player.getHealth() + player.getAbsorptionAmount() >= 14.0F;
@@ -537,9 +515,6 @@ public final class CombatBot {
         return null;
     }
 
-    /**
-     * Finds the best existing Obsidian/Bedrock base that deals high damage to target and low damage to player.
-     */
     private static BlockPos findSmartCrystalBase(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         BlockPos targetPos = target.blockPosition();
@@ -561,11 +536,10 @@ public final class CombatBot {
                     AABB crystalBox = new AABB(crystalPos).expandTowards(0, 1, 0);
                     if (!client.level.getEntities(null, crystalBox).isEmpty()) continue;
 
-                    Vec3 crystalCenter = Vec3.atBottomCenterOf(crystalPos);
+                    Vec3 crystalCenter = Vec3.atCenterOf(crystalPos);
                     double targetDist = target.distanceToSqr(crystalCenter);
                     double selfDist = player.distanceToSqr(crystalCenter);
 
-                    // Skip unsafe bases right at our own feet unless target is equally close
                     if (selfDist < 2.2 && targetDist > selfDist) continue;
 
                     double score = (selfDist * 0.7) - targetDist;
@@ -579,9 +553,6 @@ public final class CombatBot {
         return best;
     }
 
-    /**
-     * Places ONE smart Obsidian block at target's feet level (y - 1) on the side away from the player.
-     */
     private static BlockPos findSmartObsidianSpot(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         BlockPos targetFeet = target.blockPosition();
@@ -589,7 +560,6 @@ public final class CombatBot {
         double bestScore = -Double.MAX_VALUE;
 
         for (Direction dir : Direction.Plane.HORIZONTAL) {
-            // Place at target's floor level (targetFeet.below().relative(dir)) so the crystal sits at target's feet
             BlockPos baseSpot = targetFeet.below().relative(dir);
             BlockPos crystalSpace = baseSpot.above();
 
@@ -660,7 +630,7 @@ public final class CombatBot {
     }
 
     private static boolean isWearingElytra(LocalPlayer player) {
-        return player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA);
+        return player.inventoryMenu.getSlot(6).getItem().is(Items.ELYTRA);
     }
 
     private static boolean hasElytraAvailable(LocalPlayer player) {
@@ -735,12 +705,19 @@ public final class CombatBot {
         player.yHeadRot = yaw;
     }
 
+    private static double wrapDegrees(double degrees) {
+        double d = degrees % 360.0;
+        if (d >= 180.0) d -= 360.0;
+        if (d < -180.0) d += 360.0;
+        return d;
+    }
+
     private static void moveAwayFromTarget(Minecraft client, LivingEntity target) {
         LocalPlayer player = client.player;
         double dx = player.getX() - target.getX();
         double dz = player.getZ() - target.getZ();
-        float awayYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float diff = Mth.wrapDegrees(awayYaw - player.getYRot());
+        double awayYaw = Math.toDegrees(Math.atan2(dz, dx)) - 90.0;
+        double diff = wrapDegrees(awayYaw - player.getYRot());
         double rad = Math.toRadians(diff);
 
         double moveForward = Math.cos(rad);
@@ -772,8 +749,8 @@ public final class CombatBot {
 
         double dx = target.getX() - player.getX();
         double dz = target.getZ() - player.getZ();
-        float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float diff = Mth.wrapDegrees(targetYaw - player.getYRot());
+        double targetYaw = Math.toDegrees(Math.atan2(dz, dx)) - 90.0;
+        double diff = wrapDegrees(targetYaw - player.getYRot());
         double rad = Math.toRadians(diff);
 
         double forwardIntent = dist > stopDistance ? 1.0 : (dist < stopDistance - 0.7 ? -0.5 : 0.0);
